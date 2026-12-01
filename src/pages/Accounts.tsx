@@ -464,8 +464,7 @@ const Accounts = () => {
           .from("debt_payments")
           .select("*")
           .eq("user_id", userId)
-          .gte("data_pagamento", startDate)
-          .lte("data_pagamento", endDate),
+          .or(`month_year.eq.${selectedMonth},and(month_year.is.null,data_pagamento.gte.${startDate},data_pagamento.lte.${endDate})`),
       ]);
 
       const instances = instRes.data ?? [];
@@ -548,51 +547,22 @@ const Accounts = () => {
 
     if (payingAccount.__source === "debt") {
       setPaying(true);
-      const valorRestante = Number(payingAccount.valor_restante ?? 0);
-      const parcelaMensal = Number(payingAccount.parcela_mensal ?? 0);
-      const novoSaldo = Math.max(0, valorRestante - parcelaMensal);
-      const parcelasRestantes = Number(payingAccount.parcelas_restantes ?? 0);
-      const novasParcelas = parcelasRestantes > 0 ? parcelasRestantes - 1 : 0;
+      try {
+        const { data: paid, error } = await supabase.rpc("pay_debt_installment", {
+          p_debt_id: payingAccount.id,
+          p_month_year: selectedMonth,
+        });
+        if (error) {
+          toast({ title: "Erro ao pagar", description: error.message, variant: "destructive" });
+          return;
+        }
 
-      const paymentDate = new Date().toISOString().slice(0, 10);
-
-      const res1 = await supabase.from("debt_payments").insert({
-        user_id: user.id,
-        debt_id: payingAccount.id,
-        valor_pago: parcelaMensal,
-        data_pagamento: paymentDate,
-        tipo_pagamento: "parcela",
-        parcelas_quitadas: 1,
-      });
-
-      const res2 = await supabase.from("debts").update({
-        valor_restante: novoSaldo,
-        parcelas_restantes: novasParcelas,
-      } as TablesUpdate<"debts">).eq("id", payingAccount.id);
-
-      const res3 = await supabase.from("accounts").insert({
-        user_id: user.id,
-        name: payingAccount.nome || payingAccount.name,
-        amount: parcelaMensal,
-        billing_type: "debt",
-        due_day: payingAccount.dia_vencimento || payingAccount.due_day,
-        account_type: "Dívida",
-        account_category: "expense",
-        bank: "Dívida",
-        month_year: selectedMonth,
-        start_date: paymentDate,
-        paid: true,
-        paid_at: new Date().toISOString(),
-      });
-
-      setPaying(false);
-      if (res1.error || res2.error || res3.error) {
-        toast({ title: "Erro ao pagar", description: (res1.error || res2.error || res3.error)?.message, variant: "destructive" });
-      } else {
-        toast({ title: "Parcela quitada!" });
+        toast({ title: paid ? "Parcela quitada!" : "Parcela já registrada neste mês" });
         invalidate();
         load();
         setPayDialogOpen(false);
+      } finally {
+        setPaying(false);
       }
       return;
     }
@@ -640,12 +610,10 @@ const Accounts = () => {
   const singles = displayAccounts.filter((a) => a.billing_type === "single");
 
   const debts = (debtsData || []).map((d) => {
-    const hasPayment = debtPayments.some((p) => p.debt_id === d.id);
-    const hasAccountRecord = displayAccounts.some(
-      (a) => a.billing_type === "debt" && a.name === d.nome && a.paid
+    const hasPayment = debtPayments.some(
+      (payment) => payment.debt_id === d.id && payment.tipo_pagamento === "parcela" && Number(payment.valor_pago) > 0,
     );
-    const isFullySettled = Number(d.parcelasRestantes) === 0 || Number(d.valorTotal) <= 0;
-    const isPaid = hasPayment || hasAccountRecord || isFullySettled;
+    const isPaid = hasPayment || d.saldoAtual <= 0;
 
     return {
       ...d,
@@ -823,7 +791,10 @@ const Accounts = () => {
             setDialogOpen(false);
             setEditingAccount(null);
           }}
-          onSaved={load}
+          onSaved={() => {
+            invalidate();
+            load();
+          }}
           editing={editingAccount}
           userId={user.id}
           monthYear={selectedMonth}
@@ -841,7 +812,9 @@ const Accounts = () => {
                 {payingAccount?.name}
               </p>
               <p className="text-2xl font-bold text-foreground">
-                {formatCurrency(Number(payingAccount?.amount ?? 0))}
+                {formatCurrency(payingAccount?.__source === "debt"
+                  ? Math.min(payingAccount.valorParcela, payingAccount.saldoAtual)
+                  : Number(payingAccount?.amount ?? 0))}
               </p>
             </div>
             <Button

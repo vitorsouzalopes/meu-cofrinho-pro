@@ -209,7 +209,7 @@ export default function ForecastReport({ debts: debtsProp }: ForecastReportProps
     return [...(debtsProp ?? []), ...debtsHook]
       .map((debt) => {
         const parcela = Number(debt.valorParcela || 0);
-        const saldo = Number(debt.valorTotal || 0) || parcela * Math.max(1, Number(debt.parcelasRestantes || 1));
+        const saldo = Number(debt.saldoAtual ?? debt.valorTotal ?? parcela * Math.max(1, Number(debt.parcelasRestantes || 1)));
         return {
           ...debt,
           nome: debt.nome || debt.banco || "Dívida",

@@ -153,6 +153,7 @@ export type Database = {
           data_pagamento: string
           debt_id: string
           id: string
+          month_year: string | null
           parcelas_quitadas: number
           tipo_pagamento: string
           user_id: string
@@ -163,6 +164,7 @@ export type Database = {
           data_pagamento?: string
           debt_id: string
           id?: string
+          month_year?: string | null
           parcelas_quitadas?: number
           tipo_pagamento?: string
           user_id: string
@@ -173,6 +175,7 @@ export type Database = {
           data_pagamento?: string
           debt_id?: string
           id?: string
+          month_year?: string | null
           parcelas_quitadas?: number
           tipo_pagamento?: string
           user_id?: string
@@ -624,6 +627,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      pay_debt_installment: {
+        Args: { p_debt_id: string; p_month_year: string }
+        Returns: boolean
+      }
       admin_set_premium: {
         Args: { _user_id: string; _value: boolean }
         Returns: undefined

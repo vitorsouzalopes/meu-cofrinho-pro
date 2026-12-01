@@ -75,7 +75,7 @@ export default function DebtPlanner({ initialIncome, initialExpenses }: Props) {
       nome: d.nome,
       tipo: d.tipo,
       valor_total: d.valorTotal,
-      valor_restante: d.valorTotal, // Using valorTotal as base if not specialized
+      valor_restante: d.saldoAtual ?? d.valorTotal,
       parcela_mensal: d.valorParcela,
       total_parcelas: null,
       parcelas_restantes: d.parcelasRestantes,
@@ -123,7 +123,7 @@ export default function DebtPlanner({ initialIncome, initialExpenses }: Props) {
     setEditing(d);
     setNome(d.nome); setTipo(d.tipo);
     setValorTotal(String(d.valorTotal));
-    setValorRestante(String(d.valorTotal));
+    setValorRestante(String(d.saldoAtual ?? d.valorTotal));
     setParcelaMensal(String(d.valorParcela));
     setTotalParcelasInput("");
     setParcelasRestantes(d.parcelasRestantes ? String(d.parcelasRestantes) : "");
@@ -179,7 +179,7 @@ export default function DebtPlanner({ initialIncome, initialExpenses }: Props) {
   };
 
   // Totais agregados
-  const totalRestante = debtsData.reduce((s, d) => s + Number(d.valorTotal), 0);
+  const totalRestante = debtsData.reduce((s, d) => s + Number(d.saldoAtual ?? d.valorTotal), 0);
   const totalParcelasMes = debtsData.reduce((s, d) => s + Number(d.valorParcela || 0), 0);
 
   if (isLoading) {
