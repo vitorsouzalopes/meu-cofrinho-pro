@@ -1,0 +1,1115 @@
+--- a/supabase/functions/send-fcm/index.ts
++++ b/supabase/functions/send-fcm/index.ts
+@@ -1,211 +1,221 @@
+-// Edge function: send-fcm
+-// Envia push via Firebase Cloud Messaging usando o Firebase Admin SDK.
+-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+-import { initializeApp, getApps, cert } from "npm:firebase-admin@12.7.0/app";
+-import { getMessaging } from "npm:firebase-admin@12.7.0/messaging";
+-
+-const corsHeaders = {
+-  "Access-Control-Allow-Origin": "*",
+-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+-};
+-
+-function parseServiceAccountJson(value: string) {
+-  try {
+-    let raw = value.replace(/^\uFEFF/, "").trim();
+-    if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
+-      raw = raw.slice(1, -1).trim();
+-    }
+-    if (!raw) throw new Error("FCM_SERVICE_ACCOUNT_JSON está vazio.");
+-
+-    const tryParse = (s: string) => {
+-      const parsed = JSON.parse(s);
+-      return typeof parsed === "string" ? JSON.parse(parsed) : parsed;
+-    };
+-
+-    const escapeRawNewlines = (s: string) => {
+-      let out = "";
+-      let inStr = false;
+-      let escaped = false;
+-      for (let i = 0; i < s.length; i++) {
+-        const c = s[i];
+-        if (inStr) {
+-          if (escaped) { out += c; escaped = false; continue; }
+-          if (c === "\\") { out += c; escaped = true; continue; }
+-          if (c === '"') { out += c; inStr = false; continue; }
+-          if (c === "\n") { out += "\\n"; continue; }
+-          if (c === "\r") { out += "\\r"; continue; }
+-          if (c === "\t") { out += "\\t"; continue; }
+-          out += c;
+-        } else {
+-          if (c === '"') inStr = true;
+-          out += c;
+-        }
+-      }
+-      return out;
+-    };
+-
+-    let lastErr: any = null;
+-    const first = raw.indexOf("{");
+-    const last = raw.lastIndexOf("}");
+-    if (first !== -1 && last > first) {
+-      const slice = raw.slice(first, last + 1);
+-      try { return tryParse(slice); } catch (e) { lastErr = e; }
+-      try { return tryParse(escapeRawNewlines(slice)); } catch (e) { lastErr = e; }
+-    }
+-
+-    const maybeBase64 = raw.replace(/\s+/g, "");
+-    if (/^[A-Za-z0-9+/=]+$/.test(maybeBase64) && maybeBase64.length > 100) {
+-      try {
+-        const decoded = atob(maybeBase64);
+-        try { return tryParse(decoded); } catch (e) { lastErr = e; }
+-        try { return tryParse(escapeRawNewlines(decoded)); } catch (e) { lastErr = e; }
+-      } catch (e) { lastErr = e; }
+-    }
+-
+-    throw new Error(`JSON malformado: ${lastErr?.message || "formato não reconhecido"}`);
+-  } catch (e) {
+-    throw new Error(`Erro no Parse do Secret: ${(e as Error).message}`);
+-  }
+-}
+-
+-let cachedApp: any = null;
+-function getAdminApp(serviceAccount: any) {
+-  if (cachedApp) return cachedApp;
+-  const existing = getApps();
+-  cachedApp = existing.length > 0
+-    ? existing[0]
+-    : initializeApp({ credential: cert(serviceAccount) });
+-  return cachedApp;
+-}
+-
+-Deno.serve(async (req) => {
+-  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+-
+-  try {
+-    const { user_id, title, body, url, force } = await req.json();
+-    if (!user_id || !title || !body) {
+-      return new Response(JSON.stringify({ error: "user_id, title, body required" }), {
+-        status: 400,
+-        headers: { ...corsHeaders, "Content-Type": "application/json" },
+-      });
+-    }
+-
+-    console.log(`[send-fcm] Processing request for user: ${user_id}`);
+-
+-    const FCM_SERVICE_ACCOUNT_JSON = Deno.env.get("FCM_SERVICE_ACCOUNT_JSON");
+-    const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
+-    const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+-
+-    const missing: string[] = [];
+-    if (!FCM_SERVICE_ACCOUNT_JSON) missing.push("FCM_SERVICE_ACCOUNT_JSON");
+-    if (!SUPABASE_URL) missing.push("SUPABASE_URL");
+-    if (!SUPABASE_SERVICE_ROLE_KEY) missing.push("SUPABASE_SERVICE_ROLE_KEY");
+-
+-    if (missing.length) {
+-      const errorMsg = `Secrets faltando no Supabase: ${missing.join(", ")}`;
+-      console.error(`[send-fcm] ${errorMsg}`);
+-      return new Response(JSON.stringify({ ok: false, error: errorMsg }), {
+-        status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
+-      });
+-    }
+-
+-    let serviceAccount;
+-    try {
+-      serviceAccount = parseServiceAccountJson(FCM_SERVICE_ACCOUNT_JSON!);
+-    } catch (e) {
+-      const errorMsg = `Falha ao carregar credenciais do Firebase: ${(e as Error).message}`;
+-      console.error(`[send-fcm] ${errorMsg}`);
+-      return new Response(JSON.stringify({ ok: false, error: errorMsg }), {
+-        status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
+-      });
+-    }
+-
+-    const admin = createClient(SUPABASE_URL!, SUPABASE_SERVICE_ROLE_KEY!);
+-
+-    // Check preferences
+-    const { data: cfg } = await admin
+-      .from("telegram_config")
+-      .select("fcm_notifications_enabled")
+-      .eq("user_id", user_id)
+-      .maybeSingle();
+-
+-    if (!force && cfg && cfg.fcm_notifications_enabled === false) {
+-      console.log(`[send-fcm] Skipped: user disabled notifications`);
+-      return new Response(JSON.stringify({ ok: true, skipped: true, reason: "user disabled" }), {
+-        headers: { ...corsHeaders, "Content-Type": "application/json" },
+-      });
+-    }
+-
+-    const { data: tokens, error: tErr } = await admin
+-      .from("fcm_tokens").select("token").eq("user_id", user_id);
+-
+-    if (tErr) throw tErr;
+-    if (!tokens || tokens.length === 0) {
+-      console.log(`[send-fcm] Skipped: user has no registered tokens`);
+-      return new Response(JSON.stringify({ ok: true, skipped: true, reason: "no tokens" }), {
+-        headers: { ...corsHeaders, "Content-Type": "application/json" },
+-      });
+-    }
+-
+-    const app = getAdminApp(serviceAccount);
+-    const messaging = getMessaging(app);
+-
+-    const tokenList = tokens.map((t: any) => t.token);
+-    console.log(`[send-fcm] Sending to ${tokenList.length} tokens...`);
+-
+-    const response = await messaging.sendEachForMulticast({
+-      tokens: tokenList,
+-      notification: { title, body },
+-      data: { url: url || "/" },
+-      android: {
+-        notification: {
+-          channelId: 'default',
+-          priority: 'high',
+-          sound: 'default',
+-        },
+-      },
+-      webpush: { fcmOptions: { link: url || "/" } },
+-    });
+-
+-    // Cleanup invalid tokens
+-    const toDelete: string[] = [];
+-    response.responses.forEach((r: any, i: number) => {
+-      if (!r.success) {
+-        const code = r.error?.code || "";
+-        if (code.includes("registration-token-not-registered") || code.includes("invalid-argument")) {
+-          toDelete.push(tokenList[i]);
+-        }
+-      }
+-    });
+-
+-    if (toDelete.length) {
+-      console.log(`[send-fcm] Cleaning up ${toDelete.length} invalid tokens`);
+-      await admin.from("fcm_tokens").delete().in("token", toDelete);
+-    }
+-
+-    console.log(`[send-fcm] Success: ${response.successCount}, Failure: ${response.failureCount}`);
+-
+-    const errors = response.responses
+-      .filter((r: any) => !r.success)
+-      .map((r: any) => r.error?.message || r.error?.code || "Unknown error");
+-
+-    const allFailed = response.successCount === 0 && response.failureCount > 0;
+-
+-    return new Response(JSON.stringify({
+-      ok: !allFailed,
+-      success: response.successCount,
+-      failure: response.failureCount,
+-      cleaned: toDelete.length,
+-      errors: errors.length > 0 ? errors : undefined,
+-    }), {
+-      status: allFailed ? 500 : 200,
+-      headers: { ...corsHeaders, "Content-Type": "application/json" }
+-    });
+-
+-  } catch (e) {
+-    console.error(`[send-fcm] Critical Error:`, e);
+-    return new Response(JSON.stringify({ ok: false, error: (e as Error).message }), {
+-      status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
+-    });
+-  }
+-});
++// Edge function: send-fcm
++// Envia push via Firebase Cloud Messaging usando o Firebase Admin SDK.
++import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
++import { initializeApp, getApps, cert } from "npm:firebase-admin@12.7.0/app";
++import { getMessaging } from "npm:firebase-admin@12.7.0/messaging";
++
++const corsHeaders = {
++  "Access-Control-Allow-Origin": "*",
++  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
++};
++
++function parseServiceAccountJson(value: string) {
++  try {
++    let raw = value.replace(/^\uFEFF/, "").trim();
++    if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
++      raw = raw.slice(1, -1).trim();
++    }
++    if (!raw) throw new Error("FCM_SERVICE_ACCOUNT_JSON está vazio.");
++
++    const tryParse = (s: string) => {
++      const parsed = JSON.parse(s);
++      return typeof parsed === "string" ? JSON.parse(parsed) : parsed;
++    };
++
++    const escapeRawNewlines = (s: string) => {
++      let out = "";
++      let inStr = false;
++      let escaped = false;
++      for (let i = 0; i < s.length; i++) {
++        const c = s[i];
++        if (inStr) {
++          if (escaped) { out += c; escaped = false; continue; }
++          if (c === "\\") { out += c; escaped = true; continue; }
++          if (c === '"') { out += c; inStr = false; continue; }
++          if (c === "\n") { out += "\\n"; continue; }
++          if (c === "\r") { out += "\\r"; continue; }
++          if (c === "\t") { out += "\\t"; continue; }
++          out += c;
++        } else {
++          if (c === '"') inStr = true;
++          out += c;
++        }
++      }
++      return out;
++    };
++
++    let lastErr: any = null;
++    const first = raw.indexOf("{");
++    const last = raw.lastIndexOf("}");
++    if (first !== -1 && last > first) {
++      const slice = raw.slice(first, last + 1);
++      try { return tryParse(slice); } catch (e) { lastErr = e; }
++      try { return tryParse(escapeRawNewlines(slice)); } catch (e) { lastErr = e; }
++    }
++
++    const maybeBase64 = raw.replace(/\s+/g, "");
++    if (/^[A-Za-z0-9+/=]+$/.test(maybeBase64) && maybeBase64.length > 100) {
++      try {
++        const decoded = atob(maybeBase64);
++        try { return tryParse(decoded); } catch (e) { lastErr = e; }
++        try { return tryParse(escapeRawNewlines(decoded)); } catch (e) { lastErr = e; }
++      } catch (e) { lastErr = e; }
++    }
++
++    throw new Error(`JSON malformado: ${lastErr?.message || "formato não reconhecido"}`);
++  } catch (e) {
++    throw new Error(`Erro no Parse do Secret: ${(e as Error).message}`);
++  }
++}
++
++let cachedApp: any = null;
++function getAdminApp(serviceAccount: any) {
++  if (cachedApp) return cachedApp;
++  const existing = getApps();
++  cachedApp = existing.length > 0
++    ? existing[0]
++    : initializeApp({ credential: cert(serviceAccount) });
++  return cachedApp;
++}
++
++Deno.serve(async (req) => {
++  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
++
++  try {
++    const { user_id, title, body, url, force } = await req.json();
++    if (!user_id || !title || !body) {
++      return new Response(JSON.stringify({ error: "user_id, title, body required" }), {
++        status: 400,
++        headers: { ...corsHeaders, "Content-Type": "application/json" },
++      });
++    }
++
++    console.log(`[send-fcm] Processing request for user: ${user_id}`);
++
++    const FCM_SERVICE_ACCOUNT_JSON = Deno.env.get("FCM_SERVICE_ACCOUNT_JSON");
++    const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
++    const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
++
++    const missing: string[] = [];
++    if (!FCM_SERVICE_ACCOUNT_JSON) missing.push("FCM_SERVICE_ACCOUNT_JSON");
++    if (!SUPABASE_URL) missing.push("SUPABASE_URL");
++    if (!SUPABASE_SERVICE_ROLE_KEY) missing.push("SUPABASE_SERVICE_ROLE_KEY");
++
++    if (missing.length) {
++      const errorMsg = `Secrets faltando no Supabase: ${missing.join(", ")}`;
++      console.error(`[send-fcm] ${errorMsg}`);
++      return new Response(JSON.stringify({ ok: false, error: errorMsg }), {
++        status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
++      });
++    }
++
++    const admin = createClient(SUPABASE_URL!, SUPABASE_SERVICE_ROLE_KEY!);
++    const token = /^Bearer\s+(\S+)$/i.exec(req.headers.get("Authorization") || "")?.[1];
++    if (token !== SUPABASE_SERVICE_ROLE_KEY) {
++      const user = token ? (await admin.auth.getUser(token)).data.user : null;
++      if (!user || user.id !== user_id) {
++        return new Response(JSON.stringify({ error: "Envio não autorizado" }), {
++          status: user ? 403 : 401,
++          headers: { ...corsHeaders, "Content-Type": "application/json" },
++        });
++      }
++    }
++
++    let serviceAccount;
++    try {
++      serviceAccount = parseServiceAccountJson(FCM_SERVICE_ACCOUNT_JSON!);
++    } catch (e) {
++      const errorMsg = `Falha ao carregar credenciais do Firebase: ${(e as Error).message}`;
++      console.error(`[send-fcm] ${errorMsg}`);
++      return new Response(JSON.stringify({ ok: false, error: errorMsg }), {
++        status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
++      });
++    }
++
++    // Check preferences
++    const { data: cfg } = await admin
++      .from("telegram_config")
++      .select("fcm_notifications_enabled")
++      .eq("user_id", user_id)
++      .maybeSingle();
++
++    if (!force && cfg && cfg.fcm_notifications_enabled === false) {
++      console.log(`[send-fcm] Skipped: user disabled notifications`);
++      return new Response(JSON.stringify({ ok: true, skipped: true, reason: "user disabled" }), {
++        headers: { ...corsHeaders, "Content-Type": "application/json" },
++      });
++    }
++
++    const { data: tokens, error: tErr } = await admin
++      .from("fcm_tokens").select("token").eq("user_id", user_id);
++
++    if (tErr) throw tErr;
++    if (!tokens || tokens.length === 0) {
++      console.log(`[send-fcm] Skipped: user has no registered tokens`);
++      return new Response(JSON.stringify({ ok: true, skipped: true, reason: "no tokens" }), {
++        headers: { ...corsHeaders, "Content-Type": "application/json" },
++      });
++    }
++
++    const app = getAdminApp(serviceAccount);
++    const messaging = getMessaging(app);
++
++    const tokenList = tokens.map((t: any) => t.token);
++    console.log(`[send-fcm] Sending to ${tokenList.length} tokens...`);
++
++    const response = await messaging.sendEachForMulticast({
++      tokens: tokenList,
++      notification: { title, body },
++      data: { url: url || "/" },
++      android: {
++        notification: {
++          channelId: 'default',
++          priority: 'high',
++          sound: 'default',
++        },
++      },
++      webpush: { fcmOptions: { link: url || "/" } },
++    });
++
++    // Cleanup invalid tokens
++    const toDelete: string[] = [];
++    response.responses.forEach((r: any, i: number) => {
++      if (!r.success) {
++        const code = r.error?.code || "";
++        if (code === "messaging/registration-token-not-registered") {
++          toDelete.push(tokenList[i]);
++        }
++      }
++    });
++
++    if (toDelete.length) {
++      console.log(`[send-fcm] Cleaning up ${toDelete.length} invalid tokens`);
++      await admin.from("fcm_tokens").delete().eq("user_id", user_id).in("token", toDelete);
++    }
++
++    console.log(`[send-fcm] Success: ${response.successCount}, Failure: ${response.failureCount}`);
++
++    const errors = response.responses
++      .filter((r: any) => !r.success)
++      .map((r: any) => r.error?.message || r.error?.code || "Unknown error");
++
++    const allFailed = response.successCount === 0 && response.failureCount > 0;
++
++    return new Response(JSON.stringify({
++      ok: !allFailed,
++      success: response.successCount,
++      failure: response.failureCount,
++      cleaned: toDelete.length,
++      errors: errors.length > 0 ? errors : undefined,
++    }), {
++      status: allFailed ? 500 : 200,
++      headers: { ...corsHeaders, "Content-Type": "application/json" }
++    });
++
++  } catch (e) {
++    console.error(`[send-fcm] Critical Error:`, e);
++    return new Response(JSON.stringify({ ok: false, error: (e as Error).message }), {
++      status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
++    });
++  }
++});
+--- a/supabase/functions/notify-event/index.ts
++++ b/supabase/functions/notify-event/index.ts
+@@ -1,154 +1,154 @@
+-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+-
+-const corsHeaders = {
+-  "Access-Control-Allow-Origin": "*",
+-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+-};
+-
+-type EventType = "challenge_progress" | "challenge_completed" | "salary" | "extra_income";
+-
+-const TITLES: Record<EventType, string> = {
+-  challenge_progress: "🐷 Progresso registrado",
+-  challenge_completed: "🏆 Desafio concluído!",
+-  salary: "💵 Salário atualizado",
+-  extra_income: "✨ Renda extra",
+-};
+-
+-const URLS: Record<EventType, string> = {
+-  challenge_progress: "/challenges",
+-  challenge_completed: "/challenges",
+-  salary: "/monthly-accounts",
+-  extra_income: "/today",
+-};
+-
+-const BODIES: Record<EventType, (p: any) => string> = {
+-  challenge_progress: (p) => `Desafio ${p.challenge_id ?? 'N/A'} • +R$${Number(p.amount || 0).toFixed(2)} • ${p.streak || 0} dia(s) de sequência`,
+-  challenge_completed: (p) => `${p.challenge_id ?? 'Desafio'} concluído! Total: R$${Number(p.total || 0).toFixed(2)}`,
+-  salary: (p) => `${p.month_year ?? ''}: R$${Number(p.amount || 0).toFixed(2)}`,
+-  extra_income: (p) => `${p.description ?? 'Renda'}: +R$${Number(p.amount || 0).toFixed(2)}`,
+-};
+-
+-Deno.serve(async (req) => {
+-  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+-
+-  try {
+-    const body = await req.json();
+-    const { event, payload, user_id } = body as { event: EventType; payload: any; user_id?: string };
+-
+-    // Payload Validation
+-    if (!event || !TITLES[event]) {
+-      console.error("[Notify] Invalid event type:", event);
+-      return new Response(JSON.stringify({ error: `Evento inválido: ${event}` }), {
+-        status: 400,
+-        headers: { ...corsHeaders, "Content-Type": "application/json" },
+-      });
+-    }
+-
+-    if (!payload || typeof payload !== 'object') {
+-      console.error("[Notify] Missing or invalid payload for event:", event);
+-      return new Response(JSON.stringify({ error: "Payload ausente ou inválido" }), {
+-        status: 400,
+-        headers: { ...corsHeaders, "Content-Type": "application/json" },
+-      });
+-    }
+-
+-    const SUPA_URL = Deno.env.get("SUPABASE_URL");
+-    const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+-
+-    if (!SUPA_URL || !SERVICE_KEY) {
+-      console.error("[Notify] Missing environment variables: SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
+-      return new Response(JSON.stringify({ error: "Configuração de servidor incompleta (SUPABASE_URL/KEY)" }), {
+-        status: 500,
+-        headers: { ...corsHeaders, "Content-Type": "application/json" },
+-      });
+-    }
+-
+-    const authorization = req.headers.get("Authorization") || "";
+-    const bearerToken = authorization.replace(/^Bearer\\s+/i, "").trim();
+-    const isServiceRoleRequest = bearerToken === SERVICE_KEY;
+-
+-    let targetUserId: string | undefined;
+-
+-    if (isServiceRoleRequest && user_id) {
+-      // Calls authenticated with the service role are trusted server-to-server calls.
+-      targetUserId = user_id;
+-    } else {
+-      // Client calls must always resolve the target from the authenticated user.
+-      // A client is never allowed to choose another user's ID.
+-      const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY");
+-      if (!ANON_KEY || !bearerToken) {
+-        return new Response(JSON.stringify({ error: "Sessão não autenticada" }), {
+-          status: 401,
+-          headers: { ...corsHeaders, "Content-Type": "application/json" },
+-        });
+-      }
+-
+-      const authClient = createClient(SUPA_URL, ANON_KEY, {
+-        global: { headers: { Authorization: `Bearer ${bearerToken}` } },
+-      });
+-      const { data: { user } } = await authClient.auth.getUser();
+-
+-      if (!user) {
+-        return new Response(JSON.stringify({ error: "Sessão expirada ou não autenticada" }), {
+-          status: 401,
+-          headers: { ...corsHeaders, "Content-Type": "application/json" },
+-        });
+-      }
+-
+-      if (user_id && user_id !== user.id) {
+-        return new Response(JSON.stringify({ error: "Você não pode enviar notificações para outro usuário" }), {
+-          status: 403,
+-          headers: { ...corsHeaders, "Content-Type": "application/json" },
+-        });
+-      }
+-
+-      targetUserId = user.id;
+-    }
+-
+-    console.log(`[Notify] Forwarding event ${event} to send-fcm for user ${targetUserId}`);
+-
+-    const fcmRes = await fetch(`${SUPA_URL}/functions/v1/send-fcm`, {
+-      method: "POST",
+-      headers: {
+-        "Content-Type": "application/json",
+-        Authorization: `Bearer ${SERVICE_KEY}`,
+-        apikey: SERVICE_KEY,
+-      },
+-      body: JSON.stringify({
+-        user_id: targetUserId,
+-        title: TITLES[event],
+-        body: BODIES[event](payload).slice(0, 200),
+-        url: URLS[event],
+-      }),
+-    });
+-
+-    if (!fcmRes.ok) {
+-      const errorText = await fcmRes.text();
+-      console.error("[Notify] send-fcm call failed:", fcmRes.status, errorText);
+-      return new Response(JSON.stringify({
+-        error: `Sub-função send-fcm falhou com status ${fcmRes.status}`,
+-        details: errorText.slice(0, 100)
+-      }), {
+-        status: 502,
+-        headers: { ...corsHeaders, "Content-Type": "application/json" },
+-      });
+-    }
+-
+-    const fcmData = await fcmRes.json();
+-    console.log("[Notify] send-fcm response:", fcmData);
+-
+-    return new Response(JSON.stringify({
+-      ok: true,
+-      fcm: fcmData.ok || false,
+-      eventId: crypto.randomUUID()
+-    }), {
+-      headers: { ...corsHeaders, "Content-Type": "application/json" },
+-    });
+-  } catch (e) {
+-    console.error("[Notify] Critical error in Deno serve:", e);
+-    return new Response(JSON.stringify({ error: (e as Error).message }), {
+-      status: 500,
+-      headers: { ...corsHeaders, "Content-Type": "application/json" },
+-    });
+-  }
+-});
++import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
++
++const corsHeaders = {
++  "Access-Control-Allow-Origin": "*",
++  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
++};
++
++type EventType = "challenge_progress" | "challenge_completed" | "salary" | "extra_income";
++
++const TITLES: Record<EventType, string> = {
++  challenge_progress: "🐷 Progresso registrado",
++  challenge_completed: "🏆 Desafio concluído!",
++  salary: "💵 Salário atualizado",
++  extra_income: "✨ Renda extra",
++};
++
++const URLS: Record<EventType, string> = {
++  challenge_progress: "/challenges",
++  challenge_completed: "/challenges",
++  salary: "/monthly-accounts",
++  extra_income: "/today",
++};
++
++const BODIES: Record<EventType, (p: any) => string> = {
++  challenge_progress: (p) => `Desafio ${p.challenge_id ?? 'N/A'} • +R$${Number(p.amount || 0).toFixed(2)} • ${p.streak || 0} dia(s) de sequência`,
++  challenge_completed: (p) => `${p.challenge_id ?? 'Desafio'} concluído! Total: R$${Number(p.total || 0).toFixed(2)}`,
++  salary: (p) => `${p.month_year ?? ''}: R$${Number(p.amount || 0).toFixed(2)}`,
++  extra_income: (p) => `${p.description ?? 'Renda'}: +R$${Number(p.amount || 0).toFixed(2)}`,
++};
++
++Deno.serve(async (req) => {
++  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
++
++  try {
++    const body = await req.json();
++    const { event, payload, user_id } = body as { event: EventType; payload: any; user_id?: string };
++
++    // Payload Validation
++    if (!event || !TITLES[event]) {
++      console.error("[Notify] Invalid event type:", event);
++      return new Response(JSON.stringify({ error: `Evento inválido: ${event}` }), {
++        status: 400,
++        headers: { ...corsHeaders, "Content-Type": "application/json" },
++      });
++    }
++
++    if (!payload || typeof payload !== 'object') {
++      console.error("[Notify] Missing or invalid payload for event:", event);
++      return new Response(JSON.stringify({ error: "Payload ausente ou inválido" }), {
++        status: 400,
++        headers: { ...corsHeaders, "Content-Type": "application/json" },
++      });
++    }
++
++    const SUPA_URL = Deno.env.get("SUPABASE_URL");
++    const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
++
++    if (!SUPA_URL || !SERVICE_KEY) {
++      console.error("[Notify] Missing environment variables: SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
++      return new Response(JSON.stringify({ error: "Configuração de servidor incompleta (SUPABASE_URL/KEY)" }), {
++        status: 500,
++        headers: { ...corsHeaders, "Content-Type": "application/json" },
++      });
++    }
++
++    const authorization = req.headers.get("Authorization") || "";
++    const bearerToken = authorization.replace(/^Bearer\s+/i, "").trim();
++    const isServiceRoleRequest = bearerToken === SERVICE_KEY;
++
++    let targetUserId: string | undefined;
++
++    if (isServiceRoleRequest && user_id) {
++      // Calls authenticated with the service role are trusted server-to-server calls.
++      targetUserId = user_id;
++    } else {
++      // Client calls must always resolve the target from the authenticated user.
++      // A client is never allowed to choose another user's ID.
++      const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY");
++      if (!ANON_KEY || !bearerToken) {
++        return new Response(JSON.stringify({ error: "Sessão não autenticada" }), {
++          status: 401,
++          headers: { ...corsHeaders, "Content-Type": "application/json" },
++        });
++      }
++
++      const authClient = createClient(SUPA_URL, ANON_KEY, {
++        global: { headers: { Authorization: `Bearer ${bearerToken}` } },
++      });
++      const { data: { user } } = await authClient.auth.getUser();
++
++      if (!user) {
++        return new Response(JSON.stringify({ error: "Sessão expirada ou não autenticada" }), {
++          status: 401,
++          headers: { ...corsHeaders, "Content-Type": "application/json" },
++        });
++      }
++
++      if (user_id && user_id !== user.id) {
++        return new Response(JSON.stringify({ error: "Você não pode enviar notificações para outro usuário" }), {
++          status: 403,
++          headers: { ...corsHeaders, "Content-Type": "application/json" },
++        });
++      }
++
++      targetUserId = user.id;
++    }
++
++    console.log(`[Notify] Forwarding event ${event} to send-fcm for user ${targetUserId}`);
++
++    const fcmRes = await fetch(`${SUPA_URL}/functions/v1/send-fcm`, {
++      method: "POST",
++      headers: {
++        "Content-Type": "application/json",
++        Authorization: `Bearer ${SERVICE_KEY}`,
++        apikey: SERVICE_KEY,
++      },
++      body: JSON.stringify({
++        user_id: targetUserId,
++        title: TITLES[event],
++        body: BODIES[event](payload).slice(0, 200),
++        url: URLS[event],
++      }),
++    });
++
++    if (!fcmRes.ok) {
++      const errorText = await fcmRes.text();
++      console.error("[Notify] send-fcm call failed:", fcmRes.status, errorText);
++      return new Response(JSON.stringify({
++        error: `Sub-função send-fcm falhou com status ${fcmRes.status}`,
++        details: errorText.slice(0, 100)
++      }), {
++        status: 502,
++        headers: { ...corsHeaders, "Content-Type": "application/json" },
++      });
++    }
++
++    const fcmData = await fcmRes.json();
++    console.log("[Notify] send-fcm response:", fcmData);
++
++    return new Response(JSON.stringify({
++      ok: true,
++      fcm: fcmData.ok || false,
++      eventId: crypto.randomUUID()
++    }), {
++      headers: { ...corsHeaders, "Content-Type": "application/json" },
++    });
++  } catch (e) {
++    console.error("[Notify] Critical error in Deno serve:", e);
++    return new Response(JSON.stringify({ error: (e as Error).message }), {
++      status: 500,
++      headers: { ...corsHeaders, "Content-Type": "application/json" },
++    });
++  }
++});
+--- a/src/pages/TelegramSettings.tsx
++++ b/src/pages/TelegramSettings.tsx
+@@ -1,183 +1,183 @@
+-import { useEffect, useState } from "react";
+-import { Bell, BellOff, Send, Smartphone } from "lucide-react";
+-import { Button } from "@/components/ui/button";
+-import { supabase } from "@/integrations/supabase/client";
+-import { useAuth } from "@/hooks/use-auth";
+-import { useToast } from "@/hooks/use-toast";
+-import { enableFcmPush, disableFcmPush } from "@/lib/fcm";
+-import { isFirebaseConfigured } from "@/constants/firebase";
+-import { Capacitor } from "@capacitor/core";
+-
+-const NotificationsSettings = () => {
+-  const { user } = useAuth();
+-  const { toast } = useToast();
+-
+-  const [loading, setLoading] = useState(true);
+-  const [fcmEnabled, setFcmEnabled] = useState(false);
+-  const [fcmBusy, setFcmBusy] = useState(false);
+-  const [fcmTokenCount, setFcmTokenCount] = useState(0);
+-  const isNative = Capacitor.isNativePlatform();
+-
+-  useEffect(() => {
+-    if (!user) return;
+-    const load = async () => {
+-      setLoading(true);
+-      const { count } = await supabase
+-        .from("fcm_tokens" as any)
+-        .select("id", { count: "exact", head: true })
+-        .eq("user_id", user.id);
+-      setFcmTokenCount(count || 0);
+-      setFcmEnabled((count || 0) > 0);
+-      setLoading(false);
+-    };
+-    load();
+-  }, [user]);
+-
+-  const handleToggleFcm = async () => {
+-    if (!user) return;
+-    setFcmBusy(true);
+-    if (fcmEnabled) {
+-      await disableFcmPush(user.id);
+-      setFcmEnabled(false);
+-      setFcmTokenCount(0);
+-      toast({ title: "Notificações desativadas" });
+-    } else {
+-      const res = await enableFcmPush(user.id);
+-      if (res.ok) {
+-        setFcmEnabled(true);
+-        setFcmTokenCount((c) => c + 1);
+-        toast({ title: "✅ Notificações ativadas", description: "Você receberá alertas neste dispositivo." });
+-      } else {
+-        toast({ title: "Não foi possível ativar", description: res.reason, variant: "destructive" });
+-      }
+-    }
+-    setFcmBusy(false);
+-  };
+-
+-  const triggerTest = async (title: string, body: string) => {
+-    if (!user) return;
+-    if (!fcmEnabled) {
+-      toast({ title: "Ative as notificações primeiro", variant: "destructive" });
+-      return;
+-    }
+-    toast({ title: "Enviando teste..." });
+-    try {
+-      const { data, error } = await supabase.functions.invoke("send-fcm", {
+-        body: { user_id: user.id, title, body, url: "/", force: true },
+-      });
+-
+-      if (error) {
+-        console.error("FCM Test Error:", error);
+-        toast({
+-          title: "Erro na Edge Function",
+-          description: error.message || "A função retornou um erro inesperado.",
+-          variant: "destructive"
+-        });
+-        return;
+-      }
+-
+-      if (!data?.ok) {
+-        toast({
+-          title: "Falha no Envio",
+-          description: data?.error || "O servidor não conseguiu processar o push.",
+-          variant: "destructive"
+-        });
+-      } else {
+-        toast({ title: "✅ Push enviado!" });
+-      }
+-    } catch (e: any) {
+-      console.error("FCM Exception:", e);
+-      toast({
+-        title: "Erro de Conexão",
+-        description: "Não foi possível conectar ao servidor de notificações.",
+-        variant: "destructive"
+-      });
+-    }
+-  };
+-
+-  if (loading) {
+-    return (
+-      <div className="min-h-screen flex items-center justify-center pb-24">
+-        <p className="text-muted-foreground">Carregando...</p>
+-      </div>
+-    );
+-  }
+-
+-  return (
+-    <div className="min-h-screen pb-24 px-4 pt-6 max-w-lg mx-auto">
+-      <div className="flex items-center gap-2 mb-6 animate-slide-up">
+-        <Bell className="w-6 h-6 text-gold" />
+-        <div>
+-          <h1 className="font-heading text-xl font-bold text-foreground">Notificações</h1>
+-          <p className="text-xs text-muted-foreground">Push nativo no seu dispositivo</p>
+-        </div>
+-      </div>
+-
+-      <div className="glass-card p-5 mb-4 animate-slide-up">
+-        <h2 className="font-heading font-semibold text-foreground text-sm flex items-center gap-2 mb-2">
+-          {fcmEnabled ? <Bell className="w-4 h-4 text-gold" /> : <BellOff className="w-4 h-4 text-muted-foreground" />}
+-          Push {isNative ? "Nativo (Android/iOS)" : "no Navegador (PWA)"}
+-        </h2>
+-        <p className="text-xs text-muted-foreground mb-3">
+-          Receba alertas de progresso de desafios, salário, renda extra e lembretes de streak diretamente no dispositivo.
+-        </p>
+-        {!isNative && !isFirebaseConfigured() && (
+-          <div className="text-[11px] bg-amber-500/10 border border-amber-500/30 rounded p-2 mb-3 text-amber-700 dark:text-amber-300">
+-            ⚠️ Firebase não configurado para push web. No APK (Android) funciona nativamente.
+-          </div>
+-        )}
+-        <div className="flex items-center justify-between">
+-          <span className="text-xs text-muted-foreground">
+-            {isNative
+-              ? (fcmEnabled ? "Ativado no sistema" : "Toque para ativar")
+-              : (fcmEnabled ? `${fcmTokenCount} dispositivo(s) registrado(s)` : "Desativado")}
+-          </span>
+-          <Button
+-            size="sm"
+-            variant={fcmEnabled ? "outline" : "gold"}
+-            onClick={handleToggleFcm}
+-            disabled={fcmBusy || (!isNative && !isFirebaseConfigured())}
+-          >
+-            {fcmBusy ? "..." : fcmEnabled ? "Desativar" : "Ativar"}
+-          </Button>
+-        </div>
+-      </div>
+-
+-      <div className="glass-card p-5 mb-4 animate-slide-up bg-amber-500/5 border-amber-500/10">
+-        <h2 className="font-heading font-semibold text-foreground text-sm flex items-center gap-2 mb-3">
+-          <Send className="w-4 h-4 text-amber-500" />
+-          Testar Notificações
+-        </h2>
+-        <p className="text-xs text-muted-foreground mb-4">
+-          Envie um push de teste para validar a entrega.
+-        </p>
+-        <Button
+-          size="sm"
+-          variant="outline"
+-          className="w-full"
+-          onClick={() => triggerTest("🚀 Push de Teste", "Se você recebeu isso, está tudo funcionando!")}
+-        >
+-          Enviar Push de Teste
+-        </Button>
+-        <div className="grid grid-cols-2 gap-2 mt-2">
+-          <Button size="sm" variant="outline" onClick={() => triggerTest("⏰ Lembrete diário", "Não esqueça de registrar seu progresso de hoje no Cofrinho!")}>Testar lembrete diário</Button>
+-          <Button size="sm" variant="outline" onClick={() => triggerTest("🔥 Sua sequência está em risco!", "Faça o desafio de hoje para manter seu streak.")}>Testar aviso de streak</Button>
+-        </div>
+-      </div>
+-
+-      {isNative && (
+-        <div className="glass-card p-4 animate-slide-up flex items-start gap-3">
+-          <Smartphone className="w-5 h-5 text-emerald-accent flex-shrink-0 mt-0.5" />
+-          <div>
+-            <p className="text-xs font-semibold text-foreground">App Nativo Detectado</p>
+-            <p className="text-[11px] text-muted-foreground mt-1">
+-              Você está usando o app instalado. As notificações usam o sistema nativo do dispositivo (FCM/APNS).
+-            </p>
+-          </div>
+-        </div>
+-      )}
+-    </div>
+-  );
+-};
+-
+-export default NotificationsSettings;
++import { useEffect, useState } from "react";
++import { Bell, BellOff, Send, Smartphone } from "lucide-react";
++import { Button } from "@/components/ui/button";
++import { supabase } from "@/integrations/supabase/client";
++import { useAuth } from "@/hooks/use-auth";
++import { useToast } from "@/hooks/use-toast";
++import { enableFcmPush, disableFcmPush } from "@/lib/fcm";
++import { isFirebaseConfigured } from "@/constants/firebase";
++import { Capacitor } from "@capacitor/core";
++
++const NotificationsSettings = () => {
++  const { user } = useAuth();
++  const { toast } = useToast();
++
++  const [loading, setLoading] = useState(true);
++  const [fcmEnabled, setFcmEnabled] = useState(false);
++  const [fcmBusy, setFcmBusy] = useState(false);
++  const [fcmTokenCount, setFcmTokenCount] = useState(0);
++  const isNative = Capacitor.isNativePlatform();
++
++  useEffect(() => {
++    if (!user) return;
++    const load = async () => {
++      setLoading(true);
++      const { count } = await supabase
++        .from("fcm_tokens" as any)
++        .select("id", { count: "exact", head: true })
++        .eq("user_id", user.id);
++      setFcmTokenCount(count || 0);
++      setFcmEnabled((count || 0) > 0);
++      setLoading(false);
++    };
++    load();
++  }, [user]);
++
++  const handleToggleFcm = async () => {
++    if (!user) return;
++    setFcmBusy(true);
++    if (fcmEnabled) {
++      await disableFcmPush(user.id);
++      setFcmEnabled(false);
++      setFcmTokenCount(0);
++      toast({ title: "Notificações desativadas" });
++    } else {
++      const res = await enableFcmPush(user.id);
++      if (res.ok) {
++        setFcmEnabled(true);
++        setFcmTokenCount((c) => c + 1);
++        toast({ title: "✅ Notificações ativadas", description: "Você receberá alertas neste dispositivo." });
++      } else {
++        toast({ title: "Não foi possível ativar", description: res.reason, variant: "destructive" });
++      }
++    }
++    setFcmBusy(false);
++  };
++
++  const triggerTest = async (title: string, body: string) => {
++    if (!user) return;
++    if (!fcmEnabled) {
++      toast({ title: "Ative as notificações primeiro", variant: "destructive" });
++      return;
++    }
++    toast({ title: "Enviando teste..." });
++    try {
++      const { data, error } = await supabase.functions.invoke("send-fcm", {
++        body: { user_id: user.id, title, body, url: "/", force: true },
++      });
++
++      if (error) {
++        console.error("FCM Test Error:", error);
++        toast({
++          title: "Erro na Edge Function",
++          description: error.message || "A função retornou um erro inesperado.",
++          variant: "destructive"
++        });
++        return;
++      }
++
++      if (!data?.ok || data.skipped || !(data.success > 0)) {
++        toast({
++          title: "Falha no Envio",
++          description: data?.reason === "no tokens" ? "Nenhum aparelho registrado para esta conta." : data?.error || "Nenhum envio confirmado pelo Firebase.",
++          variant: "destructive"
++        });
++      } else {
++        toast({ title: "✅ Push enviado!" });
++      }
++    } catch (e: any) {
++      console.error("FCM Exception:", e);
++      toast({
++        title: "Erro de Conexão",
++        description: "Não foi possível conectar ao servidor de notificações.",
++        variant: "destructive"
++      });
++    }
++  };
++
++  if (loading) {
++    return (
++      <div className="min-h-screen flex items-center justify-center pb-24">
++        <p className="text-muted-foreground">Carregando...</p>
++      </div>
++    );
++  }
++
++  return (
++    <div className="min-h-screen pb-24 px-4 pt-6 max-w-lg mx-auto">
++      <div className="flex items-center gap-2 mb-6 animate-slide-up">
++        <Bell className="w-6 h-6 text-gold" />
++        <div>
++          <h1 className="font-heading text-xl font-bold text-foreground">Notificações</h1>
++          <p className="text-xs text-muted-foreground">Push nativo no seu dispositivo</p>
++        </div>
++      </div>
++
++      <div className="glass-card p-5 mb-4 animate-slide-up">
++        <h2 className="font-heading font-semibold text-foreground text-sm flex items-center gap-2 mb-2">
++          {fcmEnabled ? <Bell className="w-4 h-4 text-gold" /> : <BellOff className="w-4 h-4 text-muted-foreground" />}
++          Push {isNative ? "Nativo (Android/iOS)" : "no Navegador (PWA)"}
++        </h2>
++        <p className="text-xs text-muted-foreground mb-3">
++          Receba alertas de progresso de desafios, salário, renda extra e lembretes de streak diretamente no dispositivo.
++        </p>
++        {!isNative && !isFirebaseConfigured() && (
++          <div className="text-[11px] bg-amber-500/10 border border-amber-500/30 rounded p-2 mb-3 text-amber-700 dark:text-amber-300">
++            ⚠️ Firebase não configurado para push web. No APK (Android) funciona nativamente.
++          </div>
++        )}
++        <div className="flex items-center justify-between">
++          <span className="text-xs text-muted-foreground">
++            {isNative
++              ? (fcmEnabled ? "Ativado no sistema" : "Toque para ativar")
++              : (fcmEnabled ? `${fcmTokenCount} dispositivo(s) registrado(s)` : "Desativado")}
++          </span>
++          <Button
++            size="sm"
++            variant={fcmEnabled ? "outline" : "gold"}
++            onClick={handleToggleFcm}
++            disabled={fcmBusy || (!isNative && !isFirebaseConfigured())}
++          >
++            {fcmBusy ? "..." : fcmEnabled ? "Desativar" : "Ativar"}
++          </Button>
++        </div>
++      </div>
++
++      <div className="glass-card p-5 mb-4 animate-slide-up bg-amber-500/5 border-amber-500/10">
++        <h2 className="font-heading font-semibold text-foreground text-sm flex items-center gap-2 mb-3">
++          <Send className="w-4 h-4 text-amber-500" />
++          Testar Notificações
++        </h2>
++        <p className="text-xs text-muted-foreground mb-4">
++          Envie um push de teste para validar a entrega.
++        </p>
++        <Button
++          size="sm"
++          variant="outline"
++          className="w-full"
++          onClick={() => triggerTest("🚀 Push de Teste", "Se você recebeu isso, está tudo funcionando!")}
++        >
++          Enviar Push de Teste
++        </Button>
++        <div className="grid grid-cols-2 gap-2 mt-2">
++          <Button size="sm" variant="outline" onClick={() => triggerTest("⏰ Lembrete diário", "Não esqueça de registrar seu progresso de hoje no Cofrinho!")}>Testar lembrete diário</Button>
++          <Button size="sm" variant="outline" onClick={() => triggerTest("🔥 Sua sequência está em risco!", "Faça o desafio de hoje para manter seu streak.")}>Testar aviso de streak</Button>
++        </div>
++      </div>
++
++      {isNative && (
++        <div className="glass-card p-4 animate-slide-up flex items-start gap-3">
++          <Smartphone className="w-5 h-5 text-emerald-accent flex-shrink-0 mt-0.5" />
++          <div>
++            <p className="text-xs font-semibold text-foreground">App Nativo Detectado</p>
++            <p className="text-[11px] text-muted-foreground mt-1">
++              Você está usando o app instalado. As notificações usam o sistema nativo do dispositivo (FCM/APNS).
++            </p>
++          </div>
++        </div>
++      )}
++    </div>
++  );
++};
++
++export default NotificationsSettings;
