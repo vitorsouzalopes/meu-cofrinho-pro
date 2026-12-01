@@ -52,6 +52,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   useEffect(() => {
     let isMounted = true;
 
+    let revision = 0;
+
     const checkAdmin = async (userId: string) => {
       try {
         const { data } = await supabase
@@ -65,31 +67,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         return false;
       }
     };
-
-    const initSession = async () => {
-      try {
-        console.log("[AuthProvider] Calling getSession...");
-        const { data: { session } } = await supabase.auth.getSession();
-        console.log("[AuthProvider] Session received:", !!session);
-        if (!isMounted) return;
-
-        const isAdmin = session?.user ? await checkAdmin(session.user.id) : false;
-        console.log("[AuthProvider] Is admin:", isAdmin);
-
-        setState(prev => ({
-          ...prev,
-          session,
-          user: session?.user ?? null,
-          isAdmin,
-          loading: false
-        }));
-      } catch (err) {
-        console.error("[AuthProvider] Init error:", err);
-        if (isMounted) setState(prev => ({ ...prev, loading: false }));
-      }
-    };
-
-    initSession();
 
     if (Capacitor.isNativePlatform()) {
       CapacitorApp.addListener('appUrlOpen', async (event) => {
@@ -119,20 +96,28 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       });
     }
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!isMounted) return;
-
-      const isAdmin = session?.user ? await checkAdmin(session.user.id) : false;
-
-      setState(prev => ({
-        ...prev,
-        session,
-        user: session?.user ?? null,
-        isAdmin,
-        loading: false,
-        pushChecked: session ? prev.pushChecked : false,
-        pushStatus: session ? prev.pushStatus : null
-      }));
+      const current = ++revision;
+      const user = session?.user ?? null;
+      setState(prev => {
+        const sameUser = !!user && prev.user?.id === user.id;
+        return {
+          ...prev, session, user, loading: false,
+          isAdmin: sameUser && prev.isAdmin,
+          pushChecked: sameUser && prev.pushChecked,
+          pushStatus: sameUser ? prev.pushStatus : null
+        };
+      });
+      if (user) {
+        setTimeout(async () => {
+          if (!isMounted || current !== revision) return;
+          const isAdmin = await checkAdmin(user.id);
+          if (isMounted && current === revision) {
+            setState(prev => ({ ...prev, isAdmin }));
+          }
+        }, 0);
+      }
     });
 
     return () => {

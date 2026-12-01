@@ -1,0 +1,161 @@
+--- a/src/contexts/AuthProvider.tsx
++++ b/src/contexts/AuthProvider.tsx
+@@ -52,89 +52,74 @@
+   useEffect(() => {
+     let isMounted = true;
+-
++
+-    const checkAdmin = async (userId: string) => {
+-      try {
+-        const { data } = await supabase
+-          .from("user_roles")
+-          .select("role")
+-          .eq("user_id", userId)
+-          .eq("role", "admin")
+-          .maybeSingle();
+-        return !!data;
+-      } catch {
+-        return false;
+-      }
+-    };
+-
+-    const initSession = async () => {
+-      try {
+-        console.log("[AuthProvider] Calling getSession...");
+-        const { data: { session } } = await supabase.auth.getSession();
+-        console.log("[AuthProvider] Session received:", !!session);
+-        if (!isMounted) return;
+-
+-        const isAdmin = session?.user ? await checkAdmin(session.user.id) : false;
+-        console.log("[AuthProvider] Is admin:", isAdmin);
+-
+-        setState(prev => ({
+-          ...prev,
+-          session,
+-          user: session?.user ?? null,
+-          isAdmin,
+-          loading: false
+-        }));
+-      } catch (err) {
+-        console.error("[AuthProvider] Init error:", err);
+-        if (isMounted) setState(prev => ({ ...prev, loading: false }));
+-      }
+-    };
+-
+-    initSession();
+-
+-    if (Capacitor.isNativePlatform()) {
+-      CapacitorApp.addListener('appUrlOpen', async (event) => {
+-        const url = event.url;
+-        if (url && (url.includes('access_token') || url.includes('code='))) {
+-          try {
+-            const { Browser } = await import("@capacitor/browser");
+-            await Browser.close();
+-          } catch (e) {
+-            // Ignore if browser not open
+-          }
+-
+-          const hashIdx = url.indexOf('#');
+-          if (hashIdx !== -1) {
+-            const hash = url.substring(hashIdx + 1);
+-            const params = new URLSearchParams(hash);
+-            const accessToken = params.get('access_token');
+-            const refreshToken = params.get('refresh_token');
+-            if (accessToken && refreshToken) {
+-              await supabase.auth.setSession({
+-                access_token: accessToken,
+-                refresh_token: refreshToken
+-              });
+-            }
+-          }
+-        }
+-      });
+-    }
+-
+-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
+-      if (!isMounted) return;
+-
+-      const isAdmin = session?.user ? await checkAdmin(session.user.id) : false;
+-
+-      setState(prev => ({
+-        ...prev,
+-        session,
+-        user: session?.user ?? null,
+-        isAdmin,
+-        loading: false,
+-        pushChecked: session ? prev.pushChecked : false,
+-        pushStatus: session ? prev.pushStatus : null
+-      }));
+-    });
+-
++    let revision = 0;
++
++    const checkAdmin = async (userId: string) => {
++      try {
++        const { data } = await supabase
++          .from("user_roles")
++          .select("role")
++          .eq("user_id", userId)
++          .eq("role", "admin")
++          .maybeSingle();
++        return !!data;
++      } catch {
++        return false;
++      }
++    };
++
++    if (Capacitor.isNativePlatform()) {
++      CapacitorApp.addListener('appUrlOpen', async (event) => {
++        const url = event.url;
++        if (url && (url.includes('access_token') || url.includes('code='))) {
++          try {
++            const { Browser } = await import("@capacitor/browser");
++            await Browser.close();
++          } catch (e) {
++            // Ignore if browser not open
++          }
++
++          const hashIdx = url.indexOf('#');
++          if (hashIdx !== -1) {
++            const hash = url.substring(hashIdx + 1);
++            const params = new URLSearchParams(hash);
++            const accessToken = params.get('access_token');
++            const refreshToken = params.get('refresh_token');
++            if (accessToken && refreshToken) {
++              await supabase.auth.setSession({
++                access_token: accessToken,
++                refresh_token: refreshToken
++              });
++            }
++          }
++        }
++      });
++    }
++
++    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
++      if (!isMounted) return;
++      const current = ++revision;
++      const user = session?.user ?? null;
++      setState(prev => {
++        const sameUser = !!user && prev.user?.id === user.id;
++        return {
++          ...prev, session, user, loading: false,
++          isAdmin: sameUser && prev.isAdmin,
++          pushChecked: sameUser && prev.pushChecked,
++          pushStatus: sameUser ? prev.pushStatus : null
++        };
++      });
++      if (user) {
++        setTimeout(async () => {
++          if (!isMounted || current !== revision) return;
++          const isAdmin = await checkAdmin(user.id);
++          if (isMounted && current === revision) {
++            setState(prev => ({ ...prev, isAdmin }));
++          }
++        }, 0);
++      }
++    });
++
+     return () => {
+       isMounted = false;
+       subscription.unsubscribe();
