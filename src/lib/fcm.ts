@@ -37,17 +37,22 @@ export async function enableFcmPush(userId: string): Promise<{ ok: boolean; reas
       swReg = await navigator.serviceWorker.register("/firebase-messaging-sw.js");
     }
     
-    // Aguarda o Service Worker estar pronto e ativo
-    await navigator.serviceWorker.ready;
+    // Aguarda o Service Worker estar pronto e ativo com timeout de 5s
+    const swTimeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("Timeout ao aguardar ativação do Service Worker (possível restrição de iframe/preview).")), 5000)
+    );
+
+    await Promise.race([navigator.serviceWorker.ready, swTimeout]);
 
     // Garantir que o Service Worker está ativado antes de pedir o token
     const worker = swReg.installing || swReg.waiting;
     if (worker) {
-      await new Promise<void>((resolve) => {
+      const workerStatePromise = new Promise<void>((resolve) => {
         worker.addEventListener("statechange", (e: any) => {
           if (e.target.state === "activated") resolve();
         });
       });
+      await Promise.race([workerStatePromise, swTimeout]);
     }
 
     const messaging = getMessaging(getApp());

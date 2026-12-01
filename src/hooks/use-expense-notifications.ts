@@ -12,11 +12,19 @@ function getTomorrowISO() {
 
 export function useExpenseNotifications(expenses: Expense[]) {
   const { toast } = useToast();
-  const hasNotified = useRef(false);
+  const lastSignatureRef = useRef<string>("");
 
   useEffect(() => {
-    if (!expenses.length || hasNotified.current) return;
-    hasNotified.current = true;
+    if (!expenses || expenses.length === 0) return;
+
+    // Signature based on expenses IDs, dates, and amounts to re-evaluate when expenses update
+    const currentSignature = expenses
+      .map((e) => `${e.id}:${e.next_due_date || e.date}:${e.amount}`)
+      .sort()
+      .join("|");
+
+    if (lastSignatureRef.current === currentSignature) return;
+    lastSignatureRef.current = currentSignature;
 
     const today = new Date().toISOString().split("T")[0];
     const tomorrow = getTomorrowISO();

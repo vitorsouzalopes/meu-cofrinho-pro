@@ -37,24 +37,39 @@ Deno.serve(async (req) => {
 
     const today = new Date();
     const todayDay = today.getDate();
+    const year = today.getFullYear();
+    const month = today.getMonth() + 1;
+    const currentMonthYear = `${year}-${String(month).padStart(2, "0")}`;
+
+    let nextYear = year;
+    let nextMonth = month + 1;
+    if (nextMonth > 12) {
+      nextMonth = 1;
+      nextYear++;
+    }
+    const nextMonthYear = `${nextYear}-${String(nextMonth).padStart(2, "0")}`;
+    const daysInCurrentMonth = new Date(year, month, 0).getDate();
+
     let sent = 0;
 
     for (const config of configs) {
       const reminderDays = config.reminder_days_before || 2;
-      const currentMonthYear = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
 
       const { data: accounts } = await supabase
         .from("accounts")
         .select("*")
         .eq("user_id", config.user_id)
-        .eq("month_year", currentMonthYear)
+        .in("month_year", [currentMonthYear, nextMonthYear])
         .eq("paid", false);
 
       if (!accounts || accounts.length === 0) continue;
 
       const messages: string[] = [];
 
-      const overdue = accounts.filter((a: any) => a.due_day < todayDay);
+      const currentMonthAccs = accounts.filter((a: any) => a.month_year === currentMonthYear);
+      const nextMonthAccs = accounts.filter((a: any) => a.month_year === nextMonthYear);
+
+      const overdue = currentMonthAccs.filter((a: any) => a.due_day < todayDay);
       if (overdue.length > 0) {
         const total = overdue.reduce((s: number, a: any) => s + Number(a.amount), 0);
         messages.push(
@@ -62,20 +77,27 @@ Deno.serve(async (req) => {
         );
       }
 
-      const dueToday = accounts.filter((a: any) => a.due_day === todayDay);
+      const dueToday = currentMonthAccs.filter((a: any) => a.due_day === todayDay);
       if (dueToday.length > 0) {
         messages.push(
           `⏰ *Vence hoje!*\n${dueToday.map((a: any) => `• ${a.name}: R$${Number(a.amount).toFixed(2)}`).join("\n")}`
         );
       }
 
-      const dueSoon = accounts.filter((a: any) => {
+      const dueSoonCurrent = currentMonthAccs.filter((a: any) => {
         const diff = a.due_day - todayDay;
         return diff > 0 && diff <= reminderDays;
       });
+
+      const dueSoonNext = nextMonthAccs.filter((a: any) => {
+        const diff = (daysInCurrentMonth - todayDay) + Number(a.due_day);
+        return diff > 0 && diff <= reminderDays;
+      });
+
+      const dueSoon = [...dueSoonCurrent, ...dueSoonNext];
       if (dueSoon.length > 0) {
         messages.push(
-          `📅 *Vence em breve:*\n${dueSoon.map((a: any) => `• ${a.name}: R$${Number(a.amount).toFixed(2)} (dia ${a.due_day})`).join("\n")}`
+          `📅 *Vence em breve:*\n${dueSoon.map((a: any) => `• ${a.name}: R$${Number(a.amount).toFixed(2)} (${a.month_year === nextMonthYear ? 'próximo mês, ' : ''}dia ${a.due_day})`).join("\n")}`
         );
       }
 

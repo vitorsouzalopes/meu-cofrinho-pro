@@ -185,12 +185,22 @@ Deno.serve(async (req) => {
 
     console.log(`[send-fcm] Success: ${response.successCount}, Failure: ${response.failureCount}`);
 
+    const errors = response.responses
+      .filter((r: any) => !r.success)
+      .map((r: any) => r.error?.message || r.error?.code || "Unknown error");
+
+    const allFailed = response.successCount === 0 && response.failureCount > 0;
+
     return new Response(JSON.stringify({
-      ok: true,
+      ok: !allFailed,
       success: response.successCount,
       failure: response.failureCount,
       cleaned: toDelete.length,
-    }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      errors: errors.length > 0 ? errors : undefined,
+    }), {
+      status: allFailed ? 500 : 200,
+      headers: { ...corsHeaders, "Content-Type": "application/json" }
+    });
 
   } catch (e) {
     console.error(`[send-fcm] Critical Error:`, e);
