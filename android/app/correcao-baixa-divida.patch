@@ -1,0 +1,270 @@
+diff --git a/src/pages/Accounts.tsx b/src/pages/Accounts.tsx
+--- a/src/pages/Accounts.tsx
++++ b/src/pages/Accounts.tsx
+@@ -464,8 +464,7 @@
+           .from("debt_payments")
+           .select("*")
+           .eq("user_id", userId)
+-          .gte("data_pagamento", startDate)
+-          .lte("data_pagamento", endDate),
++          .or(`month_year.eq.${selectedMonth},and(month_year.is.null,data_pagamento.gte.${startDate},data_pagamento.lte.${endDate})`),
+       ]);
+-
++
+       const instances = instRes.data ?? [];
+@@ -548,51 +547,22 @@
+-
++
+     if (payingAccount.__source === "debt") {
+       setPaying(true);
+-      const valorRestante = Number(payingAccount.valor_restante ?? 0);
+-      const parcelaMensal = Number(payingAccount.parcela_mensal ?? 0);
+-      const novoSaldo = Math.max(0, valorRestante - parcelaMensal);
+-      const parcelasRestantes = Number(payingAccount.parcelas_restantes ?? 0);
+-      const novasParcelas = parcelasRestantes > 0 ? parcelasRestantes - 1 : 0;
+-
+-      const paymentDate = new Date().toISOString().slice(0, 10);
+-
+-      const res1 = await supabase.from("debt_payments").insert({
+-        user_id: user.id,
+-        debt_id: payingAccount.id,
+-        valor_pago: parcelaMensal,
+-        data_pagamento: paymentDate,
+-        tipo_pagamento: "parcela",
+-        parcelas_quitadas: 1,
+-      });
+-
+-      const res2 = await supabase.from("debts").update({
+-        valor_restante: novoSaldo,
+-        parcelas_restantes: novasParcelas,
+-      } as TablesUpdate<"debts">).eq("id", payingAccount.id);
+-
+-      const res3 = await supabase.from("accounts").insert({
+-        user_id: user.id,
+-        name: payingAccount.nome || payingAccount.name,
+-        amount: parcelaMensal,
+-        billing_type: "debt",
+-        due_day: payingAccount.dia_vencimento || payingAccount.due_day,
+-        account_type: "Dívida",
+-        account_category: "expense",
+-        bank: "Dívida",
+-        month_year: selectedMonth,
+-        start_date: paymentDate,
+-        paid: true,
+-        paid_at: new Date().toISOString(),
+-      });
++      try {
++        const { data: paid, error } = await supabase.rpc("pay_debt_installment", {
++          p_debt_id: payingAccount.id,
++          p_month_year: selectedMonth,
++        });
++        if (error) {
++          toast({ title: "Erro ao pagar", description: error.message, variant: "destructive" });
++          return;
++        }
+-
++
+-      setPaying(false);
+-      if (res1.error || res2.error || res3.error) {
+-        toast({ title: "Erro ao pagar", description: (res1.error || res2.error || res3.error)?.message, variant: "destructive" });
+-      } else {
+-        toast({ title: "Parcela quitada!" });
++        toast({ title: paid ? "Parcela quitada!" : "Parcela já registrada neste mês" });
+         invalidate();
+         load();
+         setPayDialogOpen(false);
++      } finally {
++        setPaying(false);
+       }
+       return;
+     }
+@@ -640,12 +610,10 @@
+   const singles = displayAccounts.filter((a) => a.billing_type === "single");
+-
++
+   const debts = (debtsData || []).map((d) => {
+-    const hasPayment = debtPayments.some((p) => p.debt_id === d.id);
+-    const hasAccountRecord = displayAccounts.some(
+-      (a) => a.billing_type === "debt" && a.name === d.nome && a.paid
++    const hasPayment = debtPayments.some(
++      (payment) => payment.debt_id === d.id && payment.tipo_pagamento === "parcela" && Number(payment.valor_pago) > 0,
+     );
+-    const isFullySettled = Number(d.parcelasRestantes) === 0 || Number(d.valorTotal) <= 0;
+-    const isPaid = hasPayment || hasAccountRecord || isFullySettled;
++    const isPaid = hasPayment || d.saldoAtual <= 0;
+-
++
+     return {
+       ...d,
+@@ -823,7 +791,10 @@
+             setDialogOpen(false);
+             setEditingAccount(null);
+           }}
+-          onSaved={load}
++          onSaved={() => {
++            invalidate();
++            load();
++          }}
+           editing={editingAccount}
+           userId={user.id}
+           monthYear={selectedMonth}
+@@ -841,7 +812,9 @@
+                 {payingAccount?.name}
+               </p>
+               <p className="text-2xl font-bold text-foreground">
+-                {formatCurrency(Number(payingAccount?.amount ?? 0))}
++                {formatCurrency(payingAccount?.__source === "debt"
++                  ? Math.min(payingAccount.valorParcela, payingAccount.saldoAtual)
++                  : Number(payingAccount?.amount ?? 0))}
+               </p>
+             </div>
+             <Button
+diff --git a/src/integrations/supabase/types.ts b/src/integrations/supabase/types.ts
+--- a/src/integrations/supabase/types.ts
++++ b/src/integrations/supabase/types.ts
+@@ -153,6 +153,7 @@
+           data_pagamento: string
+           debt_id: string
+           id: string
++          month_year: string | null
+           parcelas_quitadas: number
+           tipo_pagamento: string
+           user_id: string
+@@ -163,6 +164,7 @@
+           data_pagamento?: string
+           debt_id: string
+           id?: string
++          month_year?: string | null
+           parcelas_quitadas?: number
+           tipo_pagamento?: string
+           user_id: string
+@@ -173,6 +175,7 @@
+           data_pagamento?: string
+           debt_id?: string
+           id?: string
++          month_year?: string | null
+           parcelas_quitadas?: number
+           tipo_pagamento?: string
+           user_id?: string
+@@ -624,6 +627,10 @@
+       [_ in never]: never
+     }
+     Functions: {
++      pay_debt_installment: {
++        Args: { p_debt_id: string; p_month_year: string }
++        Returns: boolean
++      }
+       admin_set_premium: {
+         Args: { _user_id: string; _value: boolean }
+         Returns: undefined
+diff --git a/src/components/planner/ForecastReport.tsx b/src/components/planner/ForecastReport.tsx
+--- a/src/components/planner/ForecastReport.tsx
++++ b/src/components/planner/ForecastReport.tsx
+@@ -209,7 +209,7 @@
+     return [...(debtsProp ?? []), ...debtsHook]
+       .map((debt) => {
+         const parcela = Number(debt.valorParcela || 0);
+-        const saldo = Number(debt.valorTotal || 0) || parcela * Math.max(1, Number(debt.parcelasRestantes || 1));
++        const saldo = Number(debt.saldoAtual ?? debt.valorTotal ?? parcela * Math.max(1, Number(debt.parcelasRestantes || 1)));
+         return {
+           ...debt,
+           nome: debt.nome || debt.banco || "Dívida",
+diff --git a/supabase/migrations/20270106000000_pay_debt_installment.sql b/supabase/migrations/20270106000000_pay_debt_installment.sql
+new file mode 100644
+--- /dev/null
++++ b/supabase/migrations/20270106000000_pay_debt_installment.sql
+@@ -0,0 +1,93 @@
++begin;
++
++alter table public.debt_payments
++  add column if not exists month_year varchar(7);
++
++create unique index if not exists debt_payments_debt_month_uidx
++  on public.debt_payments (debt_id, month_year)
++  where month_year is not null and tipo_pagamento = 'parcela';
++
++create function public.pay_debt_installment(
++  p_debt_id uuid,
++  p_month_year text
++)
++returns boolean
++language plpgsql
++security invoker
++set search_path = ''
++as $$
++declare
++  v_user_id uuid := auth.uid();
++  v_debt public.debts%rowtype;
++  v_amount numeric;
++  v_paid_at timestamptz := now();
++  v_paid_on date := (v_paid_at at time zone 'America/Sao_Paulo')::date;
++  v_balance numeric;
++begin
++  if v_user_id is null then
++    raise exception 'Faça login para registrar o pagamento.' using errcode = '42501';
++  end if;
++
++  if p_month_year is null or p_month_year !~ '^[1-9][0-9]{3}-(0[1-9]|1[0-2])$' then
++    raise exception 'Mês de referência inválido.' using errcode = '22023';
++  end if;
++
++  select debt.*
++  into v_debt
++  from public.debts debt
++  where debt.id = p_debt_id and debt.user_id = v_user_id
++  for update;
++
++  if not found then
++    raise exception 'Dívida indisponível para pagamento.' using errcode = '42501';
++  end if;
++
++  if exists (
++    select 1
++    from public.debt_payments payment
++    where payment.debt_id = p_debt_id
++      and payment.user_id = v_user_id
++      and payment.tipo_pagamento = 'parcela'
++      and payment.valor_pago > 0
++      and coalesce(payment.month_year, to_char(payment.data_pagamento, 'YYYY-MM')) = p_month_year
++  ) then
++    return false;
++  end if;
++
++  v_balance := coalesce(v_debt.valor_restante, v_debt.valor_total);
++  v_amount := least(v_debt.parcela_mensal, v_balance);
++  if v_amount is null or v_amount <= 0 then
++    raise exception 'A dívida precisa ter saldo e parcela positivos.' using errcode = '22023';
++  end if;
++
++  insert into public.debt_payments (
++    user_id, debt_id, valor_pago, data_pagamento, month_year,
++    tipo_pagamento, parcelas_quitadas
++  ) values (v_user_id, p_debt_id, v_amount, v_paid_on, p_month_year, 'parcela', 1);
++
++  update public.debts
++  set valor_restante = v_balance - v_amount,
++      parcelas_restantes = case
++        when v_balance = v_amount then 0
++        when v_debt.parcelas_restantes is null then null
++        else greatest(v_debt.parcelas_restantes - 1, 0)
++      end,
++      updated_at = v_paid_at
++  where id = p_debt_id and user_id = v_user_id;
++
++  insert into public.accounts (
++    user_id, name, amount, billing_type, due_day, account_type,
++    account_category, bank, month_year, start_date, is_template, paid, paid_at
++  ) values (
++    v_user_id, v_debt.nome, v_amount, 'debt', v_debt.dia_vencimento, 'Dívida',
++    'expense', 'Dívida', p_month_year, v_paid_on, false, true, v_paid_at
++  );
++
++  return true;
++end;
++$$;
++
++revoke all on function public.pay_debt_installment(uuid, text) from public, anon;
++grant execute on function public.pay_debt_installment(uuid, text) to authenticated;
++
++commit;
+
