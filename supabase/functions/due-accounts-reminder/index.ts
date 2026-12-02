@@ -5,7 +5,7 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-function getBrasiliaDate(): { todayStr: string; todayDay: number; currentMonthYear: string; nextMonthYear: string } {
+function getBrasiliaDate(): { todayStr: string; todayDay: number; currentMonthYear: string; nextMonthYear: string; daysInCurrentMonth: number } {
   const now = new Date();
   // Adjust to Brasilia time (UTC-3)
   const brDate = new Date(now.getTime() - 3 * 3600 * 1000);
@@ -16,6 +16,7 @@ function getBrasiliaDate(): { todayStr: string; todayDay: number; currentMonthYe
   const monthStr = String(month).padStart(2, "0");
   const todayStr = `${year}-${monthStr}-${String(day).padStart(2, "0")}`;
   const currentMonthYear = `${year}-${monthStr}`;
+  const daysInCurrentMonth = new Date(year, month, 0).getDate();
 
   let nextYear = year;
   let nextMonth = month + 1;
@@ -25,7 +26,7 @@ function getBrasiliaDate(): { todayStr: string; todayDay: number; currentMonthYe
   }
   const nextMonthYear = `${nextYear}-${String(nextMonth).padStart(2, "0")}`;
 
-  return { todayStr, todayDay: day, currentMonthYear, nextMonthYear };
+  return { todayStr, todayDay: day, currentMonthYear, nextMonthYear, daysInCurrentMonth };
 }
 
 Deno.serve(async (req) => {
@@ -34,6 +35,16 @@ Deno.serve(async (req) => {
   try {
     const SUPA_URL = Deno.env.get("SUPABASE_URL")!;
     const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+
+    // Security check: Verify Authorization header (must be Service Role or valid anon/bearer)
+    const authHeader = req.headers.get("Authorization");
+    if (!authHeader) {
+      return new Response(JSON.stringify({ error: "Unauthorized: Missing Authorization header" }), {
+        status: 401,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     const supabase = createClient(SUPA_URL, SERVICE_KEY);
 
     let target_user_id: string | null = null;
@@ -42,7 +53,7 @@ Deno.serve(async (req) => {
       target_user_id = body?.user_id ?? null;
     } catch { /* ignore */ }
 
-    const { todayDay, currentMonthYear, nextMonthYear } = getBrasiliaDate();
+    const { todayDay, currentMonthYear, nextMonthYear, daysInCurrentMonth } = getBrasiliaDate();
 
     // Query distinct user_ids with FCM tokens registered
     let tokensQuery = supabase.from("fcm_tokens").select("user_id");
@@ -77,7 +88,7 @@ Deno.serve(async (req) => {
       // Classify accounts
       const overdueAccs: any[] = [];
       const dueTodayAccs: any[] = [];
-      const dueSoonAccs: any[] = []; // Due tomorrow or in 2 days
+      const dueSoonAccs: any[] = []; // Due tomorrow or in 2 days (including month-turn)
 
       for (const acc of accounts) {
         if (!acc.due_day) continue;
@@ -89,6 +100,12 @@ Deno.serve(async (req) => {
           } else if (acc.due_day === todayDay) {
             dueTodayAccs.push(acc);
           } else if (acc.due_day === todayDay + 1 || acc.due_day === todayDay + 2) {
+            dueSoonAccs.push(acc);
+          }
+        } else {
+          // Next month accounts (month-turn check for reminder_days_before = 2)
+          const diff = (daysInCurrentMonth - todayDay) + Number(acc.due_day);
+          if (diff > 0 && diff <= 2) {
             dueSoonAccs.push(acc);
           }
         }
