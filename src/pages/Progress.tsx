@@ -148,7 +148,7 @@ const Progress = () => {
         [activeChallengeData.id]: newDates,
       }));
 
-      // notify Telegram (non-blocking)
+      // send push notification (non-blocking)
       const newStreak = currentStreak + 1;
       notifyEvent("challenge_progress", {
         challenge_id: (currentChallengeInfo as any).title || activeChallengeData.challenge_id,

@@ -1,6 +1,6 @@
 import { useEffect, Suspense, lazy } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { HelmetProvider } from "react-helmet-async";
 import { AuthProvider } from "@/contexts/AuthProvider";
 import { useScrollRestoration } from "@/hooks/use-scroll-restoration";
@@ -27,7 +27,7 @@ const Progress = lazy(() => import("./pages/Progress.tsx"));
 const Ranking = lazy(() => import("./pages/Ranking.tsx"));
 const Premium = lazy(() => import("./pages/Premium.tsx"));
 const Expenses = lazy(() => import("./pages/Expenses.tsx"));
-const TelegramSettings = lazy(() => import("./pages/TelegramSettings.tsx"));
+const NotificationsSettings = lazy(() => import("./pages/NotificationsSettings.tsx"));
 const Download = lazy(() => import("./pages/Download.tsx"));
 const Auth = lazy(() => import("./pages/Auth.tsx"));
 const Profile = lazy(() => import("./pages/Profile.tsx"));
@@ -109,7 +109,8 @@ const AppContent = () => {
           <Route path="/ranking" element={<Ranking />} />
           <Route path="/premium" element={<Premium />} />
           <Route path="/expenses" element={<Expenses />} />
-          <Route path="/telegram" element={<TelegramSettings />} />
+          <Route path="/notifications" element={<NotificationsSettings />} />
+          <Route path="/telegram" element={<Navigate to="/notifications" replace />} />
           <Route path="/profile" element={<Profile />} />
           <Route path="/ai-consultant" element={<PremiumGate title="Consultor IA" description="Converse com a IA sobre suas finanças no Premium."><AIConsultant /></PremiumGate>} />
           <Route path="/admin/premium" element={<AdminPremium />} />

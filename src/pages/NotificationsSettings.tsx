@@ -109,7 +109,7 @@ const NotificationsSettings = () => {
         <Bell className="w-6 h-6 text-gold" />
         <div>
           <h1 className="font-heading text-xl font-bold text-foreground">Notificações</h1>
-          <p className="text-xs text-muted-foreground">Push nativo no seu dispositivo</p>
+          <p className="text-xs text-muted-foreground">Alertas no aplicativo ou no navegador</p>
         </div>
       </div>
 

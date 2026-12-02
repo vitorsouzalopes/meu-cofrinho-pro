@@ -350,7 +350,7 @@ const ProfilePage = () => {
           { icon: <Clock className="w-5 h-5" />, label: "Histórico Completo", onClick: () => navigate("/history") },
           { icon: uiMode === "simple" ? <Sparkles className="w-5 h-5" /> : <Settings className="w-5 h-5" />, label: `Modo: ${uiMode === "simple" ? "Simples (Fácil)" : "Avançado (Completo)"}`, onClick: toggleUiMode, color: "text-primary" },
           { icon: <Settings className="w-5 h-5" />, label: "Configurações da conta", onClick: () => setEditing(true) },
-          { icon: <Bell className="w-5 h-5" />, label: "Notificações Push", onClick: () => navigate("/telegram") },
+          { icon: <Bell className="w-5 h-5" />, label: "Notificações Push", onClick: () => navigate("/notifications") },
           { icon: <Target className="w-5 h-5" />, label: "Metas Financeiras", onClick: () => navigate("/goals") },
           { icon: <FileDown className="w-5 h-5" />, label: "Exportar Relatório Mensal (PDF)", onClick: () => setExportDialogOpen(true) },
           { icon: <Shield className="w-5 h-5" />, label: "Privacidade e Meus Dados", onClick: () => navigate("/privacy") },
@@ -361,7 +361,7 @@ const ProfilePage = () => {
             { icon: <AlertCircle className="w-5 h-5" />, label: "Diagnóstico do Sistema", onClick: runDiagnostic, color: "text-blue-500" },
             { icon: <Bell className="w-5 h-5" />, label: "Testar Notificação (Local)", onClick: testNotification, color: "text-amber-500" },
             { icon: <Sparkles className="w-5 h-5" />, label: "Testar Anúncio (Intersticial)", onClick: showInterstitialAd, color: "text-amber-500" },
-            { icon: <Bell className="w-5 h-5" />, label: "Testar Push (Ir para Menu)", onClick: () => navigate("/telegram"), color: "text-blue-500" },
+            { icon: <Bell className="w-5 h-5" />, label: "Testar Push (Ir para Menu)", onClick: () => navigate("/notifications"), color: "text-blue-500" },
           ] : []),
           { icon: <LogOut className="w-5 h-5" />, label: "Logout", onClick: handleSignOut, color: "text-destructive" },
         ].map((item, i) => (

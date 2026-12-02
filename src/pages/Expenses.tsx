@@ -206,7 +206,7 @@ const Expenses = () => {
             variant="outline"
             size="sm"
             className="rounded-full w-10 h-10 p-0"
-            onClick={() => navigate("/telegram")}
+            onClick={() => navigate("/notifications")}
           >
             <Settings className="w-5 h-5" />
           </Button>
