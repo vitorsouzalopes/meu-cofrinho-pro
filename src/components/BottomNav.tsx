@@ -4,9 +4,9 @@ import { hapticImpact } from "@/lib/native-ui";
 import { ImpactStyle } from "@capacitor/haptics";
 
 const navItems = [
-  { path: "/", icon: Home, label: "Hoje" },
-  { path: "/accounts", icon: Wallet, label: "Contas" },
-  { path: "/progress", icon: TrendingUp, label: "Progresso" },
+  { path: "/", icon: Home, label: "Início" },
+  { path: "/accounts", icon: Wallet, label: "Finanças" },
+  { path: "/progress", icon: TrendingUp, label: "Relatórios" },
   { path: "/goals", icon: Target, label: "Metas" },
   { path: "/profile", icon: User, label: "Perfil" },
 ];
@@ -17,7 +17,7 @@ const BottomNav = () => {
 
   return (
     <nav
-      className="fixed bottom-0 left-0 right-0 z-50 bg-background/80 backdrop-blur-xl border-t border-border/40 px-1 pb-safe-offset-2"
+      className="fixed bottom-0 left-0 right-0 z-50 bg-card/90 backdrop-blur-xl border-t border-border/40 px-4 pb-safe-offset-2 rounded-t-3xl shadow-[0_-10px_30px_rgba(0,0,0,0.5)]"
       aria-label="Navegação principal"
     >
       <div className="flex items-center justify-between max-w-lg mx-auto h-20">
@@ -32,20 +32,22 @@ const BottomNav = () => {
               }}
               aria-label={label}
               aria-current={isActive ? "page" : undefined}
-              className={`flex flex-col items-center justify-center gap-1 flex-1 h-full transition-all duration-300 relative ${
+              className={`flex flex-col items-center justify-center gap-1.5 flex-1 h-full transition-all duration-300 relative group ${
                 isActive
                   ? "text-primary"
-                  : "text-muted-foreground/60 hover:text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
               }`}
             >
               {isActive && (
-                <div className="absolute top-0 left-1/2 -translate-x-1/2 w-6 h-1 bg-primary rounded-b-full shadow-[0_2px_10px_rgba(16,185,129,0.5)]" />
+                <div className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-1 bg-primary rounded-b-full shadow-[0_2px_12px_rgba(0,230,118,0.6)]" />
               )}
-              <Icon
-                className={`w-4.5 h-4.5 transition-transform duration-300 ${isActive ? "scale-110" : "scale-100"}`}
-                aria-hidden="true"
-              />
-              <span className={`text-[8px] font-bold tracking-tight ${isActive ? "opacity-100" : "opacity-80"}`}>
+              <div className={`p-1.5 rounded-2xl transition-all duration-300 ${isActive ? "bg-primary/10 shadow-lg" : "group-hover:bg-muted/30"}`}>
+                <Icon
+                  className={`w-5 h-5 transition-transform duration-300 ${isActive ? "scale-110 text-primary" : "scale-100"}`}
+                  aria-hidden="true"
+                />
+              </div>
+              <span className={`text-[10px] font-semibold tracking-tight ${isActive ? "opacity-100 text-primary font-bold" : "opacity-75"}`}>
                 {label}
               </span>
             </button>
