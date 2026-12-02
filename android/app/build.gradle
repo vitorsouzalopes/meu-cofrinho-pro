@@ -1,6 +1,7 @@
 apply plugin: 'com.android.application'
 
 android {
+    buildDir = "C:/tmp/cofrinho-android-build"
     namespace "com.meucofrinho.app"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
