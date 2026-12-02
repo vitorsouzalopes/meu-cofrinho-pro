@@ -109,6 +109,18 @@ Deno.serve(async (req) => {
       });
     }
 
+    const admin = createClient(SUPABASE_URL!, SUPABASE_SERVICE_ROLE_KEY!);
+    const token = /^Bearer\s+(\S+)$/i.exec(req.headers.get("Authorization") || "")?.[1];
+    if (token !== SUPABASE_SERVICE_ROLE_KEY) {
+      const user = token ? (await admin.auth.getUser(token)).data.user : null;
+      if (!user || user.id !== user_id) {
+        return new Response(JSON.stringify({ error: "Envio não autorizado" }), {
+          status: user ? 403 : 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+    }
+
     let serviceAccount;
     try {
       serviceAccount = parseServiceAccountJson(FCM_SERVICE_ACCOUNT_JSON!);
@@ -119,8 +131,6 @@ Deno.serve(async (req) => {
         status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
-
-    const admin = createClient(SUPABASE_URL!, SUPABASE_SERVICE_ROLE_KEY!);
 
     // Check preferences
     const { data: cfg } = await admin
@@ -172,7 +182,7 @@ Deno.serve(async (req) => {
     response.responses.forEach((r: any, i: number) => {
       if (!r.success) {
         const code = r.error?.code || "";
-        if (code.includes("registration-token-not-registered") || code.includes("invalid-argument")) {
+        if (code === "messaging/registration-token-not-registered") {
           toDelete.push(tokenList[i]);
         }
       }
@@ -180,7 +190,7 @@ Deno.serve(async (req) => {
 
     if (toDelete.length) {
       console.log(`[send-fcm] Cleaning up ${toDelete.length} invalid tokens`);
-      await admin.from("fcm_tokens").delete().in("token", toDelete);
+      await admin.from("fcm_tokens").delete().eq("user_id", user_id).in("token", toDelete);
     }
 
     console.log(`[send-fcm] Success: ${response.successCount}, Failure: ${response.failureCount}`);

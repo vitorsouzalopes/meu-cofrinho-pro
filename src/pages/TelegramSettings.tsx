@@ -76,10 +76,10 @@ const NotificationsSettings = () => {
         return;
       }
 
-      if (!data?.ok) {
+      if (!data?.ok || data.skipped || !(data.success > 0)) {
         toast({
           title: "Falha no Envio",
-          description: data?.error || "O servidor não conseguiu processar o push.",
+          description: data?.reason === "no tokens" ? "Nenhum aparelho registrado para esta conta." : data?.error || "Nenhum envio confirmado pelo Firebase.",
           variant: "destructive"
         });
       } else {

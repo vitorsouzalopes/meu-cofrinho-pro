@@ -64,7 +64,7 @@ Deno.serve(async (req) => {
     }
 
     const authorization = req.headers.get("Authorization") || "";
-    const bearerToken = authorization.replace(/^Bearer\\s+/i, "").trim();
+    const bearerToken = authorization.replace(/^Bearer\s+/i, "").trim();
     const isServiceRoleRequest = bearerToken === SERVICE_KEY;
 
     let targetUserId: string | undefined;
