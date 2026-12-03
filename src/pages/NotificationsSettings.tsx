@@ -4,8 +4,7 @@ import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
-import { enableFcmPush, disableFcmPush } from "@/lib/fcm";
-import { isFirebaseConfigured } from "@/constants/firebase";
+import { enableFcmPush, disableFcmPush, isDevicePushEnabled } from "@/lib/fcm";import { isFirebaseConfigured } from "@/constants/firebase";
 import { Capacitor } from "@capacitor/core";
 
 const NotificationsSettings = () => {
@@ -15,43 +14,48 @@ const NotificationsSettings = () => {
   const [loading, setLoading] = useState(true);
   const [fcmEnabled, setFcmEnabled] = useState(false);
   const [fcmBusy, setFcmBusy] = useState(false);
-  const [fcmTokenCount, setFcmTokenCount] = useState(0);
   const isNative = Capacitor.isNativePlatform();
 
   useEffect(() => {
     if (!user) return;
+    let cancelled = false;
     const load = async () => {
-      setLoading(true);
-      const { count } = await supabase
-        .from("fcm_tokens" as any)
-        .select("id", { count: "exact", head: true })
-        .eq("user_id", user.id);
-      setFcmTokenCount(count || 0);
-      setFcmEnabled((count || 0) > 0);
-      setLoading(false);
+      try {
+        const enabled = await isDevicePushEnabled(user.id);
+        if (!cancelled) setFcmEnabled(enabled);
+      } catch {
+        if (!cancelled) toast({ title: "Falha ao consultar notificações", variant: "destructive" });
+      } finally {
+        if (!cancelled) setLoading(false);
+      }    };
+    setLoading(true);
+    void load();
+    window.addEventListener("device-push-registered", load);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("device-push-registered", load);
     };
-    load();
-  }, [user]);
-
+  }, [user, toast]);
   const handleToggleFcm = async () => {
     if (!user) return;
     setFcmBusy(true);
-    if (fcmEnabled) {
-      await disableFcmPush(user.id);
-      setFcmEnabled(false);
-      setFcmTokenCount(0);
-      toast({ title: "Notificações desativadas" });
-    } else {
-      const res = await enableFcmPush(user.id);
-      if (res.ok) {
-        setFcmEnabled(true);
-        setFcmTokenCount((c) => c + 1);
-        toast({ title: "✅ Notificações ativadas", description: "Você receberá alertas neste dispositivo." });
-      } else {
-        toast({ title: "Não foi possível ativar", description: res.reason, variant: "destructive" });
-      }
+    try {
+      if (fcmEnabled) {
+        await disableFcmPush(user.id);
+        setFcmEnabled(false);
+        toast({ title: "Notificações desativadas" });      } else {
+        const res = await enableFcmPush(user.id);
+        if (res.ok) {
+          setFcmEnabled(true);
+          toast({ title: "✅ Notificações ativadas", description: "Você receberá alertas neste dispositivo." });
+        } else {
+          toast({ title: "Não foi possível ativar", description: res.reason, variant: "destructive" });
+        }      }
+    } catch {
+      toast({ title: "Falha ao atualizar notificações", variant: "destructive" });
+    } finally {
+      setFcmBusy(false);
     }
-    setFcmBusy(false);
   };
 
   const triggerTest = async (title: string, body: string) => {
@@ -130,8 +134,7 @@ const NotificationsSettings = () => {
           <span className="text-xs text-muted-foreground">
             {isNative
               ? (fcmEnabled ? "Ativado no sistema" : "Toque para ativar")
-              : (fcmEnabled ? `${fcmTokenCount} dispositivo(s) registrado(s)` : "Desativado")}
-          </span>
+              : (fcmEnabled ? "Ativado neste navegador" : "Desativado")}          </span>
           <Button
             size="sm"
             variant={fcmEnabled ? "outline" : "gold"}

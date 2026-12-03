@@ -16,6 +16,10 @@ Deno.serve(async (req) => {
   try {
     const SUPA_URL = Deno.env.get("SUPABASE_URL")!;
     const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    if (!SERVICE_KEY || req.headers.get("Authorization") !== `Bearer ${SERVICE_KEY}`) {
+      return new Response("Unauthorized", { status: 401 });
+    }
     const supabase = createClient(SUPA_URL, SERVICE_KEY);
 
     let user_id: string | null = null;
@@ -25,8 +29,7 @@ Deno.serve(async (req) => {
     } catch { /* ignore */ }
 
     const targetHour = brasiliaHourNow();
-    const today = new Date().toISOString().slice(0, 10);
-
+    const today = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
     // Encontra usuários com push registrado
     let tokensQuery = supabase
       .from("fcm_tokens")
@@ -50,10 +53,10 @@ Deno.serve(async (req) => {
     // Cruza com preferência (opcional) — se telegram_config existir com streak_reminders_enabled
     let allowedUsers = userIds;
     if (!user_id) {
-      const { data: cfgs } = await supabase
-        .from("telegram_config")
+      const { data: cfgs, error: cfgError } = await supabase        .from("telegram_config")
         .select("user_id, reminder_hour, streak_reminders_enabled")
         .in("user_id", userIds);
+      if (cfgError && cfgError.code !== "42703") throw cfgError;
       const cfgMap = new Map((cfgs ?? []).map((c: any) => [c.user_id, c]));
       allowedUsers = userIds.filter((uid) => {
         const cfg = cfgMap.get(uid);
@@ -64,24 +67,25 @@ Deno.serve(async (req) => {
     }
 
     let sent = 0;
+    let failed = 0;
     for (const uid of allowedUsers) {
-      const { data: challenges } = await supabase
-        .from("user_challenges")
+      const { data: challenges, error: challengeError } = await supabase        .from("user_challenges")
         .select("id, challenge_id")
         .eq("user_id", uid)
         .eq("status", "active");
 
+      if (challengeError) throw challengeError;
       if (!challenges || challenges.length === 0) continue;
 
       // Já fez algum desafio hoje?
       const chIds = challenges.map((c: any) => c.id);
-      const { data: doneToday } = await supabase
-        .from("challenge_progress")
+      const { data: doneToday, error: progressError } = await supabase        .from("challenge_progress")
         .select("id")
         .in("user_challenge_id", chIds)
         .eq("status_date", today)
         .limit(1);
 
+      if (progressError) throw progressError;
       const alreadyDone = (doneToday?.length ?? 0) > 0;
       const title = "🐷 Lembrete de Desafio";
       const body = alreadyDone
@@ -89,8 +93,7 @@ Deno.serve(async (req) => {
         : "Ainda não marcou hoje — abra o app e não quebre sua sequência!";
 
       try {
-        await fetch(`${SUPA_URL}/functions/v1/send-fcm`, {
-          method: "POST",
+        const response = await fetch(`${SUPA_URL}/functions/v1/send-fcm`, {          method: "POST",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${SERVICE_KEY}`,
@@ -98,14 +101,15 @@ Deno.serve(async (req) => {
           },
           body: JSON.stringify({ user_id: uid, title, body, url: "/challenges" }),
         });
-        sent++;
-      } catch (e) {
+        const delivery = await response.json();
+        if (!response.ok || !delivery.ok) throw new Error(`send-fcm HTTP ${response.status}`);
+        if (delivery.success > 0) sent++;      } catch (e) {
+        failed++;
         console.warn("send-fcm failed for", uid, e);
       }
     }
 
-    return new Response(JSON.stringify({ ok: true, hour: targetHour, sent }), {
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    return new Response(JSON.stringify({ ok: failed === 0, hour: targetHour, sent, failed }), {      headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (e) {
     console.error(e);

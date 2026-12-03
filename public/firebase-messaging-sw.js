@@ -16,10 +16,9 @@ firebase.initializeApp({
 const messaging = firebase.messaging();
 
 messaging.onBackgroundMessage((payload) => {
-  const title = payload.notification?.title || payload.data?.title || 'Meu Cofrinho';
-  const options = {
-    body: payload.notification?.body || payload.data?.body || '',
-    icon: '/icon-192.png',
+  if (payload.notification) return;
+  const title = payload.data?.title || 'Meu Cofrinho';  const options = {
+    body: payload.data?.body || '',    icon: '/icon-192.png',
     badge: '/favicon.ico',
     data: { url: payload.data?.url || '/' },
   };

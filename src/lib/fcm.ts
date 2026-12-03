@@ -1,6 +1,5 @@
 import { initializeApp, getApps } from "firebase/app";
-import { getMessaging, getToken, isSupported, deleteToken } from "firebase/messaging";
-import { supabase } from "@/integrations/supabase/client";
+import { getMessaging, getToken, isSupported } from "firebase/messaging";import { supabase } from "@/integrations/supabase/client";
 import { FIREBASE_CONFIG, VAPID_KEY, isFirebaseConfigured } from "@/constants/firebase";
 import { Capacitor } from '@capacitor/core';
 import { registerNativePush } from './native-push';
@@ -16,8 +15,9 @@ const getApp = () => {
 export async function enableFcmPush(userId: string): Promise<{ ok: boolean; reason?: string; token?: string }> {
   try {
     if (Capacitor.isNativePlatform()) {
-      await registerNativePush(userId);
-      return { ok: true };
+      const { status } = await registerNativePush(userId, true);
+      if (status !== "granted") return { ok: false, reason: "Registro nativo indisponível: " + status };
+      localStorage.removeItem(`push-disabled:${userId}`);      return { ok: true };
     }
 
     if (!isFirebaseConfigured()) {
@@ -32,27 +32,27 @@ export async function enableFcmPush(userId: string): Promise<{ ok: boolean; reas
       return { ok: false, reason: "Permissão de notificação negada." };
     }
 
-    let swReg = await navigator.serviceWorker.getRegistration("/firebase-messaging-sw.js");
-    if (!swReg) {
-      swReg = await navigator.serviceWorker.register("/firebase-messaging-sw.js");
-    }
-    
-    // Aguarda o Service Worker estar pronto e ativo com timeout de 5s
-    const swTimeout = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("Timeout ao aguardar ativação do Service Worker (possível restrição de iframe/preview).")), 5000)
-    );
-
-    await Promise.race([navigator.serviceWorker.ready, swTimeout]);
-
-    // Garantir que o Service Worker está ativado antes de pedir o token
-    const worker = swReg.installing || swReg.waiting;
-    if (worker) {
-      const workerStatePromise = new Promise<void>((resolve) => {
-        worker.addEventListener("statechange", (e: any) => {
-          if (e.target.state === "activated") resolve();
-        });
+    const swReg = await navigator.serviceWorker.register("/firebase-messaging-sw.js", {
+      scope: "/firebase-cloud-messaging-push-scope",
+    });
+    if (!swReg.active) {
+      const worker = swReg.installing || swReg.waiting;
+      if (!worker) throw new Error("Service worker de push indisponível.");
+      await new Promise<void>((resolve, reject) => {
+        const checkState = () => {
+          if (worker.state === "activated") finish();
+          if (worker.state === "redundant") finish(new Error("Falha no service worker."));
+        };
+        const finish = (error?: Error) => {
+          clearTimeout(timeout);
+          worker.removeEventListener("statechange", checkState);
+          if (error) reject(error);
+          else resolve();
+        };
+        const timeout = setTimeout(() => finish(new Error("Tempo limite do service worker.")), 5000);
+        worker.addEventListener("statechange", checkState);
+        checkState();    
       });
-      await Promise.race([workerStatePromise, swTimeout]);
     }
 
     const messaging = getMessaging(getApp());
@@ -68,21 +68,29 @@ export async function enableFcmPush(userId: string): Promise<{ ok: boolean; reas
         { onConflict: "token" },
       );
 
+    localStorage.setItem(`push-token:${userId}`, token);
     if (error) return { ok: false, reason: error.message };
     return { ok: true, token };
   } catch (err: any) {
     return { ok: false, reason: err?.message || String(err) };
   }
 }
+export async function isDevicePushEnabled(userId: string) {
+  const token = localStorage.getItem(`push-token:${userId}`);
+  if (!token) return false;
+  const { data, error } = await supabase.from("fcm_tokens").select("id")
+    .eq("user_id", userId).eq("token", token).maybeSingle();
+  if (error) throw error;
+  return !!data;
+}
+
 
 export async function disableFcmPush(userId: string) {
-  try {
-    if (await isSupported()) {
-      const messaging = getMessaging(getApp());
-      try { await deleteToken(messaging); } catch { /* noop */ }
-    }
-    await supabase.from("fcm_tokens").delete().eq("user_id", userId);
-  } catch (err) {
-    console.warn("disableFcmPush:", err);
-  }
-}
+  const key = `push-token:${userId}`;
+  const token = localStorage.getItem(key);
+  if (!token) return;
+  const { error } = await supabase.from("fcm_tokens").delete()
+    .eq("user_id", userId).eq("token", token);
+  if (error) throw error;
+  localStorage.setItem(`push-disabled:${userId}`, "true");
+  localStorage.removeItem(key);}

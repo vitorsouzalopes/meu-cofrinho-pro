@@ -4,8 +4,9 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 import { supabase } from "@/integrations/supabase/client";
 import { ensureNotificationPermission } from './native-notification-permission';
 
-export async function registerNativePush(userId: string): Promise<{ status: string }> {
-  if (!Capacitor.isNativePlatform()) return { status: 'web' };
+export async function registerNativePush(userId: string, force = false): Promise<{ status: string }> {  if (!Capacitor.isNativePlatform()) return { status: 'web' };
+
+  if (!force && localStorage.getItem(`push-disabled:${userId}`) === "true") return { status: 'disabled' };
 
   try {
     // 1. Use the custom bridge to handle Android 13+ runtime dialog
@@ -85,14 +86,17 @@ export async function registerNativePush(userId: string): Promise<{ status: stri
 
           if (error) {
             console.error('[Push] Supabase Upsert Error:', error.message);
+            resolve({ status: 'error' });
+            return;
           } else {
+            localStorage.setItem(`push-token:${userId}`, token.value);
+            window.dispatchEvent(new Event("device-push-registered"));
             console.log('[Push] Token persisted to database.');
           }
           resolve({ status: 'granted' });
         } catch (err) {
           console.error('[Push] Database Error:', err);
-          resolve({ status: 'granted' }); // Still granted, just not persisted
-        }
+          resolve({ status: 'error' });        }
       });
 
       PushNotifications.addListener('registrationError', (error: any) => {
