@@ -1,0 +1,300 @@
+--- a/supabase/functions/due-accounts-reminder/index.ts
++++ b/supabase/functions/due-accounts-reminder/index.ts
+@@ -47,0 +48,4 @@
++    if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
++    if (!SERVICE_KEY || req.headers.get("Authorization") !== `Bearer ${SERVICE_KEY}`) {
++      return new Response("Unauthorized", { status: 401 });
++    }
+@@ -78,18 +82,9 @@
+-      // Fetch unpaid accounts for current and next month
+-      const { data: accounts, error: accErr } = await supabase
+-        .from("accounts")
+-        .select("*")
+-        .eq("user_id", uid)
+-        .eq("paid", false)
+-        .in("month_year", [currentMonthYear, nextMonthYear]);
+-
+-      if (accErr || !accounts || accounts.length === 0) continue;
+-
+-      // Classify accounts
+-      const overdueAccs: any[] = [];
+-      const dueTodayAccs: any[] = [];
+-      const dueSoonAccs: any[] = []; // Due tomorrow or in 2 days (including month-turn)
+-
+-      for (const acc of accounts) {
+-        if (!acc.due_day) continue;
+-        const isCurrentMonth = acc.month_year === currentMonthYear;
++      const columns = "id,parent_id,paid,amount,due_day,month_year,billing_type";
++      const [instances, templates] = await Promise.all([
++        supabase.from("accounts").select(columns).eq("user_id", uid)
++          .eq("is_template", false).in("month_year", [currentMonthYear, nextMonthYear]),
++        supabase.from("accounts").select(columns).eq("user_id", uid)
++          .eq("is_template", true).eq("billing_type", "monthly"),
++      ]);
++      if (instances.error) throw instances.error;
++      if (templates.error) throw templates.error;
+@@ -97,14 +92,16 @@
+-        if (isCurrentMonth) {
+-          if (acc.due_day < todayDay) {
+-            overdueAccs.push(acc);
+-          } else if (acc.due_day === todayDay) {
+-            dueTodayAccs.push(acc);
+-          } else if (acc.due_day === todayDay + 1 || acc.due_day === todayDay + 2) {
+-            dueSoonAccs.push(acc);
+-          }
+-        } else {
+-          // Next month accounts (month-turn check for reminder_days_before = 2)
+-          const diff = (daysInCurrentMonth - todayDay) + Number(acc.due_day);
+-          if (diff > 0 && diff <= 2) {
+-            dueSoonAccs.push(acc);
+-          }
++      const overdueAccs = [];
++      const dueTodayAccs = [];
++      const dueSoonAccs = [];
++      for (const month of [currentMonthYear, nextMonthYear]) {
++        const rows = instances.data.filter(row => row.month_year === month);
++        const represented = new Set(rows.map(row => row.parent_id));
++        const pending = [...rows, ...templates.data.filter(row => !represented.has(row.id))];
++        const [year, monthNumber] = month.split("-").map(Number);
++        const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
++        for (const row of pending) {
++          if (row.paid || row.due_day < 1 || !row.due_day) continue;
++          const due = Date.UTC(year, monthNumber - 1, Math.min(row.due_day, lastDay));
++          const days = (due - Date.parse(todayStr)) / 86400000;
++          if (days < 0) overdueAccs.push(row);
++          else if (days === 0) dueTodayAccs.push(row);
++          else if (days <= 2) dueSoonAccs.push(row);
+@@ -150,1 +147,2 @@
+-        if (fcmRes.ok) {
++        if (fcmRes.ok && fcmJson.skipped) continue;
++        if (fcmRes.ok && fcmJson.success > 0) {
+@@ -163,1 +161,1 @@
+-      JSON.stringify({ ok: true, processedUsers: userIds.length, sent: sentCount, results }),
++      JSON.stringify({ ok: results.every(row => row.status === "sent"), processedUsers: userIds.length, sent: sentCount, results }),
+--- a/supabase/functions/streak-reminder/index.ts
++++ b/supabase/functions/streak-reminder/index.ts
+@@ -18,0 +19,4 @@
++    if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
++    if (!SERVICE_KEY || req.headers.get("Authorization") !== `Bearer ${SERVICE_KEY}`) {
++      return new Response("Unauthorized", { status: 401 });
++    }
+@@ -28,1 +32,1 @@
+-    const today = new Date().toISOString().slice(0, 10);
++    const today = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
+@@ -53,1 +57,1 @@
+-      const { data: cfgs } = await supabase
++      const { data: cfgs, error: cfgError } = await supabase
+@@ -56,0 +61,1 @@
++      if (cfgError && cfgError.code !== "42703") throw cfgError;
+@@ -66,0 +72,1 @@
++    let failed = 0;
+@@ -68,1 +74,1 @@
+-      const { data: challenges } = await supabase
++      const { data: challenges, error: challengeError } = await supabase
+@@ -73,0 +80,1 @@
++      if (challengeError) throw challengeError;
+@@ -78,1 +85,1 @@
+-      const { data: doneToday } = await supabase
++      const { data: doneToday, error: progressError } = await supabase
+@@ -84,0 +92,1 @@
++      if (progressError) throw progressError;
+@@ -92,1 +100,1 @@
+-        await fetch(`${SUPA_URL}/functions/v1/send-fcm`, {
++        const response = await fetch(`${SUPA_URL}/functions/v1/send-fcm`, {
+@@ -101,1 +109,3 @@
+-        sent++;
++        const delivery = await response.json();
++        if (!response.ok || !delivery.ok) throw new Error(`send-fcm HTTP ${response.status}`);
++        if (delivery.success > 0) sent++;
+@@ -102,0 +113,1 @@
++        failed++;
+@@ -107,1 +118,1 @@
+-    return new Response(JSON.stringify({ ok: true, hour: targetHour, sent }), {
++    return new Response(JSON.stringify({ ok: failed === 0, hour: targetHour, sent, failed }), {
+--- a/src/lib/fcm.ts
++++ b/src/lib/fcm.ts
+@@ -2,1 +2,1 @@
+-import { getMessaging, getToken, isSupported, deleteToken } from "firebase/messaging";
++import { getMessaging, getToken, isSupported } from "firebase/messaging";
+@@ -19,1 +19,3 @@
+-      await registerNativePush(userId);
++      const { status } = await registerNativePush(userId, true);
++      if (status !== "granted") return { ok: false, reason: "Registro nativo indisponível: " + status };
++      localStorage.removeItem(`push-disabled:${userId}`);
+@@ -35,4 +37,20 @@
+-    let swReg = await navigator.serviceWorker.getRegistration("/firebase-messaging-sw.js");
+-    if (!swReg) {
+-      swReg = await navigator.serviceWorker.register("/firebase-messaging-sw.js");
+-    }
++    const swReg = await navigator.serviceWorker.register("/firebase-messaging-sw.js", {
++      scope: "/firebase-cloud-messaging-push-scope",
++    });
++    if (!swReg.active) {
++      const worker = swReg.installing || swReg.waiting;
++      if (!worker) throw new Error("Service worker de push indisponível.");
++      await new Promise<void>((resolve, reject) => {
++        const checkState = () => {
++          if (worker.state === "activated") finish();
++          if (worker.state === "redundant") finish(new Error("Falha no service worker."));
++        };
++        const finish = (error?: Error) => {
++          clearTimeout(timeout);
++          worker.removeEventListener("statechange", checkState);
++          if (error) reject(error);
++          else resolve();
++        };
++        const timeout = setTimeout(() => finish(new Error("Tempo limite do service worker.")), 5000);
++        worker.addEventListener("statechange", checkState);
++        checkState();
+@@ -40,14 +57,0 @@
+-    // Aguarda o Service Worker estar pronto e ativo com timeout de 5s
+-    const swTimeout = new Promise<never>((_, reject) =>
+-      setTimeout(() => reject(new Error("Timeout ao aguardar ativação do Service Worker (possível restrição de iframe/preview).")), 5000)
+-    );
+-
+-    await Promise.race([navigator.serviceWorker.ready, swTimeout]);
+-
+-    // Garantir que o Service Worker está ativado antes de pedir o token
+-    const worker = swReg.installing || swReg.waiting;
+-    if (worker) {
+-      const workerStatePromise = new Promise<void>((resolve) => {
+-        worker.addEventListener("statechange", (e: any) => {
+-          if (e.target.state === "activated") resolve();
+-        });
+@@ -55,1 +57,0 @@
+-      await Promise.race([workerStatePromise, swTimeout]);
+@@ -71,0 +74,1 @@
++    localStorage.setItem(`push-token:${userId}`, token);
+@@ -77,0 +81,9 @@
++export async function isDevicePushEnabled(userId: string) {
++  const token = localStorage.getItem(`push-token:${userId}`);
++  if (!token) return false;
++  const { data, error } = await supabase.from("fcm_tokens").select("id")
++    .eq("user_id", userId).eq("token", token).maybeSingle();
++  if (error) throw error;
++  return !!data;
++}
++
+@@ -79,9 +91,8 @@
+-  try {
+-    if (await isSupported()) {
+-      const messaging = getMessaging(getApp());
+-      try { await deleteToken(messaging); } catch { /* noop */ }
+-    }
+-    await supabase.from("fcm_tokens").delete().eq("user_id", userId);
+-  } catch (err) {
+-    console.warn("disableFcmPush:", err);
+-  }
++  const key = `push-token:${userId}`;
++  const token = localStorage.getItem(key);
++  if (!token) return;
++  const { error } = await supabase.from("fcm_tokens").delete()
++    .eq("user_id", userId).eq("token", token);
++  if (error) throw error;
++  localStorage.setItem(`push-disabled:${userId}`, "true");
++  localStorage.removeItem(key);
+--- a/src/lib/native-push.ts
++++ b/src/lib/native-push.ts
+@@ -7,1 +7,1 @@
+-export async function registerNativePush(userId: string): Promise<{ status: string }> {
++export async function registerNativePush(userId: string, force = false): Promise<{ status: string }> {
+@@ -9,0 +10,2 @@
++  if (!force && localStorage.getItem(`push-disabled:${userId}`) === "true") return { status: 'disabled' };
++
+@@ -87,0 +90,2 @@
++            resolve({ status: 'error' });
++            return;
+@@ -88,0 +93,2 @@
++            localStorage.setItem(`push-token:${userId}`, token.value);
++            window.dispatchEvent(new Event("device-push-registered"));
+@@ -94,1 +100,1 @@
+-          resolve({ status: 'granted' }); // Still granted, just not persisted
++          resolve({ status: 'error' });
+--- a/src/pages/NotificationsSettings.tsx
++++ b/src/pages/NotificationsSettings.tsx
+@@ -7,1 +7,1 @@
+-import { enableFcmPush, disableFcmPush } from "@/lib/fcm";
++import { enableFcmPush, disableFcmPush, isDevicePushEnabled } from "@/lib/fcm";
+@@ -18,1 +17,0 @@
+-  const [fcmTokenCount, setFcmTokenCount] = useState(0);
+@@ -22,0 +22,1 @@
++    let cancelled = false;
+@@ -24,8 +24,8 @@
+-      setLoading(true);
+-      const { count } = await supabase
+-        .from("fcm_tokens" as any)
+-        .select("id", { count: "exact", head: true })
+-        .eq("user_id", user.id);
+-      setFcmTokenCount(count || 0);
+-      setFcmEnabled((count || 0) > 0);
+-      setLoading(false);
++      try {
++        const enabled = await isDevicePushEnabled(user.id);
++        if (!cancelled) setFcmEnabled(enabled);
++      } catch {
++        if (!cancelled) toast({ title: "Falha ao consultar notificações", variant: "destructive" });
++      } finally {
++        if (!cancelled) setLoading(false);
++      }
+@@ -33,2 +33,8 @@
+-    load();
+-  }, [user]);
++    setLoading(true);
++    void load();
++    window.addEventListener("device-push-registered", load);
++    return () => {
++      cancelled = true;
++      window.removeEventListener("device-push-registered", load);
++    };
++  }, [user, toast]);
+@@ -39,11 +45,5 @@
+-    if (fcmEnabled) {
+-      await disableFcmPush(user.id);
+-      setFcmEnabled(false);
+-      setFcmTokenCount(0);
+-      toast({ title: "Notificações desativadas" });
+-    } else {
+-      const res = await enableFcmPush(user.id);
+-      if (res.ok) {
+-        setFcmEnabled(true);
+-        setFcmTokenCount((c) => c + 1);
+-        toast({ title: "✅ Notificações ativadas", description: "Você receberá alertas neste dispositivo." });
++    try {
++      if (fcmEnabled) {
++        await disableFcmPush(user.id);
++        setFcmEnabled(false);
++        toast({ title: "Notificações desativadas" });
+@@ -51,1 +51,7 @@
+-        toast({ title: "Não foi possível ativar", description: res.reason, variant: "destructive" });
++        const res = await enableFcmPush(user.id);
++        if (res.ok) {
++          setFcmEnabled(true);
++          toast({ title: "✅ Notificações ativadas", description: "Você receberá alertas neste dispositivo." });
++        } else {
++          toast({ title: "Não foi possível ativar", description: res.reason, variant: "destructive" });
++        }
+@@ -52,0 +59,4 @@
++    } catch {
++      toast({ title: "Falha ao atualizar notificações", variant: "destructive" });
++    } finally {
++      setFcmBusy(false);
+@@ -54,1 +63,0 @@
+-    setFcmBusy(false);
+@@ -133,1 +142,1 @@
+-              : (fcmEnabled ? `${fcmTokenCount} dispositivo(s) registrado(s)` : "Desativado")}
++              : (fcmEnabled ? "Ativado neste navegador" : "Desativado")}
+--- a/public/firebase-messaging-sw.js
++++ b/public/firebase-messaging-sw.js
+@@ -19,1 +19,2 @@
+-  const title = payload.notification?.title || payload.data?.title || 'Meu Cofrinho';
++  if (payload.notification) return;
++  const title = payload.data?.title || 'Meu Cofrinho';
+@@ -21,1 +22,1 @@
+-    body: payload.notification?.body || payload.data?.body || '',
++    body: payload.data?.body || '',
+--- a/supabase/config.toml
++++ b/supabase/config.toml
+@@ -1,1 +1,1 @@
+-project_id = "vevhbkqaigbmlurgpyph"
+\ No newline at end of file
++project_id = "nmfqduyocdstlqcdrgxp"

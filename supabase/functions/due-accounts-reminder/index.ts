@@ -45,6 +45,10 @@ Deno.serve(async (req) => {
       });
     }
 
+    if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    if (!SERVICE_KEY || req.headers.get("Authorization") !== `Bearer ${SERVICE_KEY}`) {
+      return new Response("Unauthorized", { status: 401 });
+    }
     const supabase = createClient(SUPA_URL, SERVICE_KEY);
 
     let target_user_id: string | null = null;
@@ -75,40 +79,31 @@ Deno.serve(async (req) => {
     const results: any[] = [];
 
     for (const uid of userIds) {
-      // Fetch unpaid accounts for current and next month
-      const { data: accounts, error: accErr } = await supabase
-        .from("accounts")
-        .select("*")
-        .eq("user_id", uid)
-        .eq("paid", false)
-        .in("month_year", [currentMonthYear, nextMonthYear]);
-
-      if (accErr || !accounts || accounts.length === 0) continue;
-
-      // Classify accounts
-      const overdueAccs: any[] = [];
-      const dueTodayAccs: any[] = [];
-      const dueSoonAccs: any[] = []; // Due tomorrow or in 2 days (including month-turn)
-
-      for (const acc of accounts) {
-        if (!acc.due_day) continue;
-        const isCurrentMonth = acc.month_year === currentMonthYear;
-
-        if (isCurrentMonth) {
-          if (acc.due_day < todayDay) {
-            overdueAccs.push(acc);
-          } else if (acc.due_day === todayDay) {
-            dueTodayAccs.push(acc);
-          } else if (acc.due_day === todayDay + 1 || acc.due_day === todayDay + 2) {
-            dueSoonAccs.push(acc);
-          }
-        } else {
-          // Next month accounts (month-turn check for reminder_days_before = 2)
-          const diff = (daysInCurrentMonth - todayDay) + Number(acc.due_day);
-          if (diff > 0 && diff <= 2) {
-            dueSoonAccs.push(acc);
-          }
-        }
+      const columns = "id,parent_id,paid,amount,due_day,month_year,billing_type";
+      const [instances, templates] = await Promise.all([
+        supabase.from("accounts").select(columns).eq("user_id", uid)
+          .eq("is_template", false).in("month_year", [currentMonthYear, nextMonthYear]),
+        supabase.from("accounts").select(columns).eq("user_id", uid)
+          .eq("is_template", true).eq("billing_type", "monthly"),
+      ]);
+      if (instances.error) throw instances.error;
+      if (templates.error) throw templates.error;
+      const overdueAccs = [];
+      const dueTodayAccs = [];
+      const dueSoonAccs = [];
+      for (const month of [currentMonthYear, nextMonthYear]) {
+        const rows = instances.data.filter(row => row.month_year === month);
+        const represented = new Set(rows.map(row => row.parent_id));
+        const pending = [...rows, ...templates.data.filter(row => !represented.has(row.id))];
+        const [year, monthNumber] = month.split("-").map(Number);
+        const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+        for (const row of pending) {
+          if (row.paid || row.due_day < 1 || !row.due_day) continue;
+          const due = Date.UTC(year, monthNumber - 1, Math.min(row.due_day, lastDay));
+          const days = (due - Date.parse(todayStr)) / 86400000;
+          if (days < 0) overdueAccs.push(row);
+          else if (days === 0) dueTodayAccs.push(row);
+          else if (days <= 2) dueSoonAccs.push(row);        }
       }
 
       const totalItems = overdueAccs.length + dueTodayAccs.length + dueSoonAccs.length;
@@ -147,8 +142,8 @@ Deno.serve(async (req) => {
         });
 
         const fcmJson = await fcmRes.json();
-        if (fcmRes.ok) {
-          sentCount++;
+        if (fcmRes.ok && fcmJson.skipped) continue;
+        if (fcmRes.ok && fcmJson.success > 0) {          sentCount++;
           results.push({ uid, status: "sent", fcmJson });
         } else {
           results.push({ uid, status: "error", error: fcmJson });
@@ -160,8 +155,7 @@ Deno.serve(async (req) => {
     }
 
     return new Response(
-      JSON.stringify({ ok: true, processedUsers: userIds.length, sent: sentCount, results }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      JSON.stringify({ ok: results.every(row => row.status === "sent"), processedUsers: userIds.length, sent: sentCount, results }),      { headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   } catch (e: any) {
     console.error("[due-accounts-reminder] Fatal error:", e);
