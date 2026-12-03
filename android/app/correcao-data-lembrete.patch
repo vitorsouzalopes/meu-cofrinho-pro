@@ -1,0 +1,5 @@
+--- a/supabase/functions/due-accounts-reminder/index.ts
++++ b/supabase/functions/due-accounts-reminder/index.ts
+@@ -60,1 +60,1 @@
+-    const { todayDay, currentMonthYear, nextMonthYear, daysInCurrentMonth } = getBrasiliaDate();
++    const { todayStr, currentMonthYear, nextMonthYear } = getBrasiliaDate();

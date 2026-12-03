@@ -57,7 +57,7 @@ Deno.serve(async (req) => {
       target_user_id = body?.user_id ?? null;
     } catch { /* ignore */ }
 
-    const { todayDay, currentMonthYear, nextMonthYear, daysInCurrentMonth } = getBrasiliaDate();
+    const { todayStr, currentMonthYear, nextMonthYear } = getBrasiliaDate();
 
     // Query distinct user_ids with FCM tokens registered
     let tokensQuery = supabase.from("fcm_tokens").select("user_id");
