@@ -1,14 +1,13 @@
 package com.meucofrinho.app;
 
 import android.Manifest;
-import android.content.Context;
-import android.content.pm.PackageManager;
 import android.os.Build;
-import androidx.core.content.ContextCompat;
+import androidx.core.app.NotificationManagerCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 
@@ -23,42 +22,34 @@ import com.getcapacitor.annotation.Permission;
 )
 public class NotificationPermissionPlugin extends Plugin {
 
+    private boolean notificationsEnabled() {
+        return NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
+    }
+
     @PluginMethod
     public void checkStatus(PluginCall call) {
-        JSObject ret = new JSObject();
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            ret.put("status", "granted");
-        } else {
-            int result = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS);
-            if (result == PackageManager.PERMISSION_GRANTED) {
-                ret.put("status", "granted");
-            } else {
-                ret.put("status", "prompt");
-            }
+        if (notificationsEnabled()) {
+            call.resolve(new JSObject().put("status", "granted"));
+            return;
         }
-        call.resolve(ret);
+
+        boolean canPrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && getPermissionState("notifications") != PermissionState.DENIED;
+        call.resolve(new JSObject().put("status", canPrompt ? "prompt" : "denied"));
     }
 
     @PluginMethod
     public void requestPermission(PluginCall call) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            JSObject ret = new JSObject();
-            ret.put("status", "granted");
-            call.resolve(ret);
-        } else {
-            requestPermissionForAlias("notifications", call, "permissionCallback");
+        if (notificationsEnabled() || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            permissionCallback(call);
+            return;
         }
+
+        requestPermissionForAlias("notifications", call, "permissionCallback");
     }
 
     @com.getcapacitor.annotation.PermissionCallback
     private void permissionCallback(PluginCall call) {
-        JSObject ret = new JSObject();
-        int result = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS);
-        if (result == PackageManager.PERMISSION_GRANTED) {
-            ret.put("status", "granted");
-        } else {
-            ret.put("status", "denied");
-        }
-        call.resolve(ret);
+        call.resolve(new JSObject().put("status", notificationsEnabled() ? "granted" : "denied"));
     }
 }
