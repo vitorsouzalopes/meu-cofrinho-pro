@@ -1,18 +1,22 @@
 
--- Recriar extra_income com colunas corretas
-DROP TABLE IF EXISTS public.extra_income CASCADE;
-
-CREATE TABLE public.extra_income (
+-- Preserve extra_income and its dependencies when the April migration ran.
+CREATE TABLE IF NOT EXISTS public.extra_income (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id uuid NOT NULL,
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   description text NOT NULL,
   amount numeric NOT NULL,
-  month_year varchar NOT NULL,
+  month_year varchar(7) NOT NULL,
   date date NOT NULL DEFAULT CURRENT_DATE,
-  created_at timestamptz NOT NULL DEFAULT now()
+  created_at timestamptz DEFAULT now()
 );
 
 ALTER TABLE public.extra_income ENABLE ROW LEVEL SECURITY;
+
+-- Replace the earlier ownership policies with the authenticated-only versions.
+DROP POLICY IF EXISTS "Users can view their own extra income" ON public.extra_income;
+DROP POLICY IF EXISTS "Users can insert their own extra income" ON public.extra_income;
+DROP POLICY IF EXISTS "Users can update their own extra income" ON public.extra_income;
+DROP POLICY IF EXISTS "Users can delete their own extra income" ON public.extra_income;
 
 CREATE POLICY "Users can read own extra income" ON public.extra_income FOR SELECT TO authenticated USING (auth.uid() = user_id);
 CREATE POLICY "Users can insert own extra income" ON public.extra_income FOR INSERT TO authenticated WITH CHECK (auth.uid() = user_id);

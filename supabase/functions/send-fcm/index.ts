@@ -80,6 +80,21 @@
 
     Deno.serve(async (req) => {
       if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+      if (req.method !== "POST") {
+        return new Response(JSON.stringify({ error: "Método inválido." }), {
+          status: 405,
+          headers: { ...corsHeaders, Allow: "POST, OPTIONS", "Content-Type": "application/json" },
+        });
+      }
+
+      const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+      const token = /^Bearer\s+(\S+)$/i.exec(req.headers.get("Authorization") ?? "")?.[1];
+      if (!serviceKey || token !== serviceKey) {
+        return new Response(JSON.stringify({ error: "Envio não autorizado" }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
 
       try {
         const { user_id, title, body, url, force } = await req.json();
@@ -94,40 +109,27 @@
 
         const FCM_SERVICE_ACCOUNT_JSON = Deno.env.get("FCM_SERVICE_ACCOUNT_JSON");
         const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
-        const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 
         const missing: string[] = [];
         if (!FCM_SERVICE_ACCOUNT_JSON) missing.push("FCM_SERVICE_ACCOUNT_JSON");
         if (!SUPABASE_URL) missing.push("SUPABASE_URL");
-        if (!SUPABASE_SERVICE_ROLE_KEY) missing.push("SUPABASE_SERVICE_ROLE_KEY");
 
         if (missing.length) {
           const errorMsg = `Secrets faltando no Supabase: ${missing.join(", ")}`;
           console.error(`[send-fcm] ${errorMsg}`);
-          return new Response(JSON.stringify({ ok: false, error: errorMsg }), {
+          return new Response(JSON.stringify({ ok: false, error: "Serviço de notificações indisponível." }), {
             status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
           });
         }
 
-        const admin = createClient(SUPABASE_URL!, SUPABASE_SERVICE_ROLE_KEY!);
-        const token = /^Bearer\s+(\S+)$/i.exec(req.headers.get("Authorization") || "")?.[1];
-        if (token !== SUPABASE_SERVICE_ROLE_KEY) {
-          const user = token ? (await admin.auth.getUser(token)).data.user : null;
-          if (!user || user.id !== user_id) {
-            return new Response(JSON.stringify({ error: "Envio não autorizado" }), {
-              status: user ? 403 : 401,
-              headers: { ...corsHeaders, "Content-Type": "application/json" },
-            });
-          }
-        }
+        const admin = createClient(SUPABASE_URL!, serviceKey);
 
         let serviceAccount;
         try {
           serviceAccount = parseServiceAccountJson(FCM_SERVICE_ACCOUNT_JSON!);
-        } catch (e) {
-          const errorMsg = `Falha ao carregar credenciais do Firebase: ${(e as Error).message}`;
-          console.error(`[send-fcm] ${errorMsg}`);
-          return new Response(JSON.stringify({ ok: false, error: errorMsg }), {
+        } catch {
+          console.error("[send-fcm] Firebase credential could not be loaded.");
+          return new Response(JSON.stringify({ ok: false, error: "Serviço de notificações indisponível." }), {
             status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
           });
         }
@@ -139,7 +141,7 @@
           .eq("user_id", user_id)
           .maybeSingle();
 
-        if (!force && cfg && cfg.fcm_notifications_enabled === false) {
+        if (force !== true && cfg && cfg.fcm_notifications_enabled === false) {
           console.log(`[send-fcm] Skipped: user disabled notifications`);
           return new Response(JSON.stringify({ ok: true, skipped: true, reason: "user disabled" }), {
             headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -195,10 +197,6 @@
 
         console.log(`[send-fcm] Success: ${response.successCount}, Failure: ${response.failureCount}`);
 
-        const errors = response.responses
-          .filter((r: any) => !r.success)
-          .map((r: any) => r.error?.message || r.error?.code || "Unknown error");
-
         const allFailed = response.successCount === 0 && response.failureCount > 0;
 
         return new Response(JSON.stringify({
@@ -206,15 +204,15 @@
           success: response.successCount,
           failure: response.failureCount,
           cleaned: toDelete.length,
-          errors: errors.length > 0 ? errors : undefined,
+          error: allFailed ? "Não foi possível entregar a notificação." : undefined,
         }), {
           status: allFailed ? 500 : 200,
           headers: { ...corsHeaders, "Content-Type": "application/json" }
         });
 
-      } catch (e) {
-        console.error(`[send-fcm] Critical Error:`, e);
-        return new Response(JSON.stringify({ ok: false, error: (e as Error).message }), {
+      } catch {
+        console.error("[send-fcm] Unexpected notification failure.");
+        return new Response(JSON.stringify({ ok: false, error: "Não foi possível enviar a notificação." }), {
           status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }

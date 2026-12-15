@@ -36,9 +36,9 @@ Deno.serve(async (req) => {
     const { event, payload, user_id } = body as { event: EventType; payload: any; user_id?: string };
 
     // Payload Validation
-    if (!event || !TITLES[event]) {
-      console.error("[Notify] Invalid event type:", event);
-      return new Response(JSON.stringify({ error: `Evento inválido: ${event}` }), {
+    if (typeof event !== "string" || !Object.hasOwn(TITLES, event)) {
+      console.error("[Notify] Invalid event type.");
+      return new Response(JSON.stringify({ error: "Evento inválido." }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -57,7 +57,7 @@ Deno.serve(async (req) => {
 
     if (!SUPA_URL || !SERVICE_KEY) {
       console.error("[Notify] Missing environment variables: SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
-      return new Response(JSON.stringify({ error: "Configuração de servidor incompleta (SUPABASE_URL/KEY)" }), {
+      return new Response(JSON.stringify({ error: "Serviço de notificações indisponível." }), {
         status: 500,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -69,7 +69,13 @@ Deno.serve(async (req) => {
 
     let targetUserId: string | undefined;
 
-    if (isServiceRoleRequest && user_id) {
+    if (isServiceRoleRequest) {
+      if (typeof user_id !== "string" || !user_id) {
+        return new Response(JSON.stringify({ error: "Usuário de destino ausente." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
       // Calls authenticated with the service role are trusted server-to-server calls.
       targetUserId = user_id;
     } else {
@@ -103,6 +109,23 @@ Deno.serve(async (req) => {
       }
 
       targetUserId = user.id;
+      const serverClient = createClient(SUPA_URL, SERVICE_KEY);
+      const { data: allowed, error: quotaError } = await serverClient.rpc("consume_notification_event_quota", {
+        p_user_id: targetUserId,
+      });
+      if (quotaError || typeof allowed !== "boolean") {
+        console.error("[Notify] Notification quota unavailable.");
+        return new Response(JSON.stringify({ error: "Serviço de notificações indisponível." }), {
+          status: 503,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (!allowed) {
+        return new Response(JSON.stringify({ error: "Limite de notificações atingido. Tente novamente em um minuto." }), {
+          status: 429,
+          headers: { ...corsHeaders, "Content-Type": "application/json", "Retry-After": "60" },
+        });
+      }
     }
 
     console.log(`[Notify] Forwarding event ${event} to send-fcm for user ${targetUserId}`);
@@ -123,30 +146,25 @@ Deno.serve(async (req) => {
     });
 
     if (!fcmRes.ok) {
-      const errorText = await fcmRes.text();
-      console.error("[Notify] send-fcm call failed:", fcmRes.status, errorText);
-      return new Response(JSON.stringify({
-        error: `Sub-função send-fcm falhou com status ${fcmRes.status}`,
-        details: errorText.slice(0, 100)
-      }), {
+      console.error("[Notify] Delivery service returned status:", fcmRes.status);
+      return new Response(JSON.stringify({ error: "Não foi possível entregar a notificação." }), {
         status: 502,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
     const fcmData = await fcmRes.json();
-    console.log("[Notify] send-fcm response:", fcmData);
 
     return new Response(JSON.stringify({
       ok: true,
-      fcm: fcmData.ok || false,
+      fcm: fcmData.ok === true,
       eventId: crypto.randomUUID()
     }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
-  } catch (e) {
-    console.error("[Notify] Critical error in Deno serve:", e);
-    return new Response(JSON.stringify({ error: (e as Error).message }), {
+  } catch {
+    console.error("[Notify] Unexpected notification failure.");
+    return new Response(JSON.stringify({ error: "Não foi possível enviar a notificação." }), {
       status: 500,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });

@@ -1,21 +1,21 @@
 
--- Create accounts table
-CREATE TABLE public.accounts (
-  id UUID NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
-  user_id UUID NOT NULL,
-  name TEXT NOT NULL,
-  account_category VARCHAR NOT NULL DEFAULT 'expense',
-  bank TEXT NOT NULL DEFAULT 'Despesa',
-  account_type TEXT NOT NULL DEFAULT 'Outros',
-  billing_type VARCHAR NOT NULL DEFAULT 'single',
-  amount NUMERIC NOT NULL DEFAULT 0,
-  due_day INTEGER NOT NULL DEFAULT 1,
-  month_year VARCHAR NOT NULL,
-  paid BOOLEAN NOT NULL DEFAULT false,
-  paid_at TIMESTAMPTZ,
-  start_date DATE NOT NULL DEFAULT CURRENT_DATE,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+-- Extend the accounts table created by the March migration.
+ALTER TABLE public.accounts
+  ADD COLUMN IF NOT EXISTS account_category VARCHAR NOT NULL DEFAULT 'expense',
+  ADD COLUMN IF NOT EXISTS billing_type VARCHAR NOT NULL DEFAULT 'single',
+  ADD COLUMN IF NOT EXISTS due_day INTEGER NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS month_year VARCHAR,
+  ADD COLUMN IF NOT EXISTS paid BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ,
+  ALTER COLUMN bank SET DEFAULT 'Despesa',
+  ALTER COLUMN account_type SET DEFAULT 'Outros',
+  ALTER COLUMN start_date SET DEFAULT CURRENT_DATE;
+
+UPDATE public.accounts
+SET month_year = to_char(start_date, 'YYYY-MM')
+WHERE month_year IS NULL;
+
+ALTER TABLE public.accounts ALTER COLUMN month_year SET NOT NULL;
 
 ALTER TABLE public.accounts ENABLE ROW LEVEL SECURITY;
 
@@ -24,18 +24,11 @@ CREATE POLICY "Users can create own accounts" ON public.accounts FOR INSERT TO a
 CREATE POLICY "Users can update own accounts" ON public.accounts FOR UPDATE TO authenticated USING (auth.uid() = user_id);
 CREATE POLICY "Users can delete own accounts" ON public.accounts FOR DELETE TO authenticated USING (auth.uid() = user_id);
 
--- Create investments table
-CREATE TABLE public.investments (
-  id UUID NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
-  user_id UUID NOT NULL,
-  name TEXT NOT NULL,
-  bank TEXT NOT NULL DEFAULT 'Itaú',
-  investment_type TEXT NOT NULL DEFAULT 'CDB',
-  amount NUMERIC NOT NULL DEFAULT 0,
-  current_amount NUMERIC,
-  start_date DATE NOT NULL DEFAULT CURRENT_DATE,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+-- Keep the existing investments table and its ownership constraints.
+ALTER TABLE public.investments
+  ALTER COLUMN bank SET DEFAULT 'Itaú',
+  ALTER COLUMN investment_type SET DEFAULT 'CDB',
+  ALTER COLUMN start_date SET DEFAULT CURRENT_DATE;
 
 ALTER TABLE public.investments ENABLE ROW LEVEL SECURITY;
 
@@ -44,22 +37,7 @@ CREATE POLICY "Users can create own investments" ON public.investments FOR INSER
 CREATE POLICY "Users can update own investments" ON public.investments FOR UPDATE TO authenticated USING (auth.uid() = user_id);
 CREATE POLICY "Users can delete own investments" ON public.investments FOR DELETE TO authenticated USING (auth.uid() = user_id);
 
--- Create telegram_config table
-CREATE TABLE public.telegram_config (
-  id UUID NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
-  user_id UUID NOT NULL,
-  telegram_chat_id BIGINT,
-  telegram_user_id BIGINT,
-  reminder_days_before INTEGER NOT NULL DEFAULT 2,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-ALTER TABLE public.telegram_config ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY "Users can read own telegram config" ON public.telegram_config FOR SELECT TO authenticated USING (auth.uid() = user_id);
-CREATE POLICY "Users can create own telegram config" ON public.telegram_config FOR INSERT TO authenticated WITH CHECK (auth.uid() = user_id);
-CREATE POLICY "Users can update own telegram config" ON public.telegram_config FOR UPDATE TO authenticated USING (auth.uid() = user_id);
+-- The March migration already created telegram_config and its ownership policies.
 
 -- Add missing columns to expenses table
 ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS type VARCHAR DEFAULT 'unique';
