@@ -81,13 +81,6 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Generate corrected lockfile for this audit branch
-        run: |
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          echo COFRINHO_LOCK_DIFF_BEGIN
-          git diff --no-color -- package-lock.json
-          echo COFRINHO_LOCK_DIFF_END
-
       - name: Install dependencies
         run: npm ci
 
