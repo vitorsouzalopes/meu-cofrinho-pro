@@ -47,7 +47,8 @@ export function resolverContasDoMes(instancias: any[], templates: any[], current
     return inst || t;
   });
 
-  const orphans = instancias.filter((i) => !i.parent_id);
+  const templateIds = new Set(templates.map((template) => template.id));
+  const orphans = instancias.filter((instance) => !templateIds.has(instance.parent_id));
   
   return [...merged, ...orphans];
 }

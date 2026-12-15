@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Calendar, Receipt, ShoppingBag, Eye, Search, ArrowLeft, Upload, X, Check
 } from "lucide-react";
@@ -37,7 +37,6 @@ const History = () => {
   const { user } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
-  const fileRef = useRef<HTMLInputElement>(null);
 
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -46,6 +45,7 @@ const History = () => {
   // Receipt modal
   const [receiptItem, setReceiptItem] = useState<HistoryItem | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const createReceiptUrl = useCallback(async (path: string) => {
@@ -115,45 +115,56 @@ const History = () => {
     fetchAllHistory();
   }, [fetchAllHistory]);
 
-  // ── Upload de comprovante ────────────────────────────────────────────────────
+  useEffect(() => {
+    if (previewUrl?.startsWith("blob:")) {
+      return () => URL.revokeObjectURL(previewUrl);
+    }
+  }, [previewUrl]);
+
+  const clearReceiptSelection = () => {
+    setReceiptFile(null);
+    setPreviewUrl(null);
+  };
+
+  const closeReceipt = () => {
+    setReceiptItem(null);
+    clearReceiptSelection();
+  };
+
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    if (!file.size || file.size > 5 * 1024 * 1024) {
+      e.target.value = "";
+      toast({ title: "Selecione um comprovante de até 5 MB", variant: "destructive" });
+      return;
+    }
+    setReceiptFile(file);
     setPreviewUrl(URL.createObjectURL(file));
   };
 
   const uploadReceipt = async () => {
-    if (!receiptItem || !fileRef.current?.files?.[0] || !user) return;
-    const file = fileRef.current.files[0];
-    const ext = file.name.split(".").pop();
-    const path = `receipts/${user.id}/${receiptItem.paid_id}-${Date.now()}.${ext}`;
-
+    if (!receiptItem?.paid_id || !receiptFile || !user || uploading) return;
     setUploading(true);
-    const { error: upErr } = await supabase.storage.from("receipts").upload(path, file, { upsert: true });
-    if (upErr) {
-      toast({ title: "Erro no upload", description: upErr.message, variant: "destructive" });
+    try {
+      const { error } = await supabase.functions.invoke("upload-receipt", {
+        body: receiptFile,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "x-receipt-id": receiptItem.paid_id,
+          "x-receipt-type": receiptItem.type,
+        },
+      });
+      if (error) throw error;
+      toast({ title: "Comprovante salvo!" });
+      closeReceipt();
+      await fetchAllHistory();
+    } catch {
+      toast({ title: "Erro ao salvar comprovante", description: "Confira se o arquivo é JPG, PNG ou PDF e tente novamente.", variant: "destructive" });
+    } finally {
       setUploading(false);
-      return;
     }
-
-    // O bucket é privado: persistimos apenas o caminho do objeto.
-    const table = receiptItem.type === "bill" ? "accounts" : "expenses";
-    const { error: updateError } = await supabase
-      .from(table as any)
-      .update({ receipt_url: path })
-      .eq("id", receiptItem.paid_id!);
-
-    if (updateError) {
-      toast({ title: "Erro ao salvar comprovante", description: updateError.message, variant: "destructive" });
-      setUploading(false);
-      return;
-    }
-
-    toast({ title: "Comprovante salvo!" });
-    setUploading(false);
-    setReceiptItem(null);
-    setPreviewUrl(null);
-    fetchAllHistory();
   };
 
   // ── Agrupamento ─────────────────────────────────────────────────────────────
@@ -262,14 +273,9 @@ const History = () => {
                                 </button>
                               )}
                               <button
-                                onClick={async () => {
+                                onClick={() => {
+                                  clearReceiptSelection();
                                   setReceiptItem(item);
-                                  if (item.receipt_url) {
-                                    const url = await createReceiptUrl(item.receipt_url);
-                                    setPreviewUrl(url);
-                                  } else {
-                                    setPreviewUrl(null);
-                                  }
                                 }}
                                 className="flex items-center gap-1 text-[9px] bg-muted text-muted-foreground px-2 py-1 rounded-lg font-bold hover:text-primary hover:bg-primary/10 transition-colors"
                               >
@@ -308,7 +314,7 @@ const History = () => {
       )}
 
       {/* ── Modal de Comprovante ────────────────────────────────────────────── */}
-      <Dialog open={!!receiptItem} onOpenChange={(open) => { if (!open) { setReceiptItem(null); setPreviewUrl(null); } }}>
+      <Dialog open={!!receiptItem} onOpenChange={(open) => { if (!open && !uploading) closeReceipt(); }}>
         <DialogContent className="bg-card border-border max-w-[calc(100vw-2rem)] rounded-3xl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -321,9 +327,15 @@ const History = () => {
             {/* Preview */}
             {previewUrl ? (
               <div className="relative rounded-2xl overflow-hidden border border-border/50">
-                <img src={previewUrl} alt="Comprovante" className="w-full object-contain max-h-64" />
+                {/\.pdf$/i.test(receiptFile?.name ?? receiptItem?.receipt_url ?? "") || receiptFile?.type === "application/pdf" ? (
+                  <p className="p-4 pr-10 text-sm">{receiptFile?.name ?? "Comprovante em PDF"}</p>
+                ) : (
+                  <img src={previewUrl} alt="Comprovante" className="w-full object-contain max-h-64" />
+                )}
                 <button
-                  onClick={() => { setPreviewUrl(null); if (fileRef.current) fileRef.current.value = ""; }}
+                  onClick={clearReceiptSelection}
+                  disabled={uploading}
+                  aria-label="Remover seleção do comprovante"
                   className="absolute top-2 right-2 bg-card/80 backdrop-blur rounded-full p-1 text-muted-foreground hover:text-destructive"
                 >
                   <X className="w-4 h-4" />
@@ -333,13 +345,12 @@ const History = () => {
               <label className="block cursor-pointer">
                 <div className="border-2 border-dashed border-border/50 rounded-2xl p-8 text-center hover:border-primary/40 transition-colors">
                   <Upload className="w-8 h-8 text-muted-foreground mx-auto mb-3" />
-                  <p className="text-sm font-medium text-muted-foreground">Clique para selecionar imagem</p>
+                  <p className="text-sm font-medium text-muted-foreground">Selecione um comprovante</p>
                   <p className="text-[10px] text-muted-foreground/60 mt-1">JPG, PNG ou PDF • Max 5MB</p>
                 </div>
                 <input
-                  ref={fileRef}
                   type="file"
-                  accept="image/*,.pdf"
+                  accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
                   className="hidden"
                   onChange={handleFileSelect}
                 />
@@ -347,13 +358,13 @@ const History = () => {
             )}
 
             <div className="grid grid-cols-2 gap-3">
-              <Button variant="outline" className="h-12 rounded-xl" onClick={() => { setReceiptItem(null); setPreviewUrl(null); }}>
+              <Button variant="outline" className="h-12 rounded-xl" onClick={closeReceipt} disabled={uploading}>
                 Cancelar
               </Button>
               <Button
                 className="h-12 rounded-xl font-bold"
                 onClick={uploadReceipt}
-                disabled={uploading || !previewUrl || previewUrl === receiptItem?.receipt_url}
+                disabled={uploading || !receiptFile}
               >
                 {uploading ? "Enviando..." : (
                   <><Check className="w-4 h-4 mr-2" /> Salvar</>

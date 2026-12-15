@@ -17,4 +17,5 @@ DROP POLICY IF EXISTS "Users can update own expenses" ON public.expenses;
 CREATE POLICY "Users can update own expenses" ON public.expenses FOR UPDATE TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
 -- Add missing DELETE policy for telegram_config
+DROP POLICY IF EXISTS "Users can delete own telegram config" ON public.telegram_config;
 CREATE POLICY "Users can delete own telegram config" ON public.telegram_config FOR DELETE TO authenticated USING (auth.uid() = user_id);

@@ -133,7 +133,7 @@ const ProfilePage = () => {
       supabase.from("accounts").select("*").eq("user_id", user.id).eq("is_template", true),
       supabase.from("investments").select("*").eq("user_id", user.id),
       supabase.from("goals" as any).select("*").eq("user_id", user.id).limit(2),
-      supabase.from("user_roles" as any).select("role").eq("user_id", user.id).maybeSingle()
+      supabase.from("user_roles").select("role").eq("user_id", user.id).eq("role", "admin").maybeSingle()
     ]);
 
     if (profRes.data) {
@@ -142,7 +142,7 @@ const ProfilePage = () => {
       setPhone((profRes.data as any).phone || "");
     }
     
-    setIsAdmin((roleRes.data as any)?.role === "admin" || user.email === "vitorsouzalopes@souunisuam.com.br");
+    setIsAdmin(roleRes.data?.role === "admin");
     
     const rawAccounts = (instancesRes.data ?? []) as any[];
     const rawTemplates = (templatesRes.data ?? []) as any[];

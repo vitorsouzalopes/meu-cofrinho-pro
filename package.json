@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:security": "node --experimental-strip-types --test supabase/tests/notification_errors.cjs supabase/tests/receipt_file.cjs",
     "test:watch": "vitest",
     "cap:sync": "npx cap sync",
     "cap:copy": "npx cap copy",
