@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { TrendingUp, Wallet, Clock, AlertCircle, Sparkles, CheckCircle2, Target, Menu, Settings, Pencil, Trash2, Calendar as CalendarIcon, CreditCard, Lock, Crown } from "lucide-react";
+import { TrendingUp, Wallet, Clock, AlertCircle, Sparkles, CheckCircle2, Target, Menu, Settings, Pencil, Trash2, Calendar as CalendarIcon, CreditCard, Lock, Crown, Shield } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -21,6 +21,7 @@ import { usePremium } from "@/lib/premium";
 import { scheduleFinancialReminders, requestNotificationPermission } from "@/lib/notification-engine";
 import { Capacitor } from "@capacitor/core";
 import { safeStorage } from "@/lib/safe-storage";
+import { analisarReservaFinanceira } from "@/financial/reserveEngine";
 const lastDayOfMonth = (my: string) => { const [y, m] = my.split("-").map(Number); return `${my}-${String(new Date(y, m, 0).getDate()).padStart(2, "0")}`; };
 
 type Account = Tables<"accounts">;
@@ -138,6 +139,26 @@ const Today = () => {
       dividas: debts.map((d: any) => ({ valor_restante: Number(d.valor_restante || 0) }))
     });
   }, [investments, debts]);
+
+  const reservaAnalise = useMemo(() => {
+    const targetMonths = Number(safeStorage.get(`reserve_target_${user?.id}`, 6));
+    return analisarReservaFinanceira({
+      investments: investments.map(i => ({
+        id: i.id,
+        name: i.name,
+        investment_type: i.investment_type,
+        amount: Number(i.amount),
+        current_amount: i.current_amount ? Number(i.current_amount) : undefined,
+        updated_at: i.updated_at,
+        created_at: i.created_at
+      })),
+      historicalExpenses: expensesData.map(e => ({
+        amount: Number(e.amount),
+        date: e.date
+      })),
+      targetMonths
+    });
+  }, [investments, expensesData, user?.id]);
 
   const fetchData = useCallback(async () => {
     if (!user?.id) {
@@ -449,6 +470,68 @@ const Today = () => {
               <p className="text-sm font-bold text-destructive mt-1">{formatCurrency(patrimonio.totalPassivos)}</p>
             </div>
           </div>
+        </Card>
+      </div>
+
+      {/* Financial Reserve Card (Etapa 2.6.1) */}
+      <div className="mb-8 animate-slide-up">
+        <div className="flex justify-between items-center mb-3 px-1">
+          <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">Reserva de Emergência & Liquidez</p>
+          <button
+            onClick={() => {
+              const newTarget = prompt("Quantos meses de reserva você deseja como meta?", String(reservaAnalise.targetMonths));
+              if (newTarget && !isNaN(Number(newTarget)) && Number(newTarget) > 0) {
+                safeStorage.set(`reserve_target_${user?.id}`, Number(newTarget));
+                window.location.reload();
+              }
+            }}
+            className="text-[10px] font-bold text-primary hover:underline uppercase"
+          >
+            Meta: {reservaAnalise.targetMonths} meses ⚙️
+          </button>
+        </div>
+        <Card className="p-6 border border-border/50 bg-card shadow-lg relative overflow-hidden">
+          <div className="flex justify-between items-start mb-4">
+            <div>
+              <p className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider">Reserva Líquida Atual</p>
+              <h3 className="text-2xl font-bold text-emerald-accent mt-1">{formatCurrency(reservaAnalise.totalLiquid)}</h3>
+              <p className="text-[10px] text-muted-foreground mt-0.5">Cobertura: <span className="font-bold text-foreground">{reservaAnalise.mesesCobertura} meses</span> de despesas</p>
+            </div>
+            <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 flex items-center justify-center text-emerald-accent">
+              <Shield className="w-5 h-5" />
+            </div>
+          </div>
+
+          {/* Progress bar */}
+          <div className="space-y-2 mb-4">
+            <div className="flex justify-between text-[10px] font-bold">
+              <span className="text-muted-foreground">Progresso da Meta ({reservaAnalise.targetMonths}m)</span>
+              <span className="text-primary">{reservaAnalise.progressoPercentual}%</span>
+            </div>
+            <div className="w-full h-2 bg-muted rounded-full overflow-hidden">
+              <div
+                className="h-full bg-primary transition-all duration-500 rounded-full"
+                style={{ width: `${reservaAnalise.progressoPercentual}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4 pt-4 border-t border-border/40 text-xs">
+            <div>
+              <p className="text-[9px] uppercase font-bold text-muted-foreground tracking-tighter">Média Despesas/Mês</p>
+              <p className="font-bold text-foreground mt-0.5">{formatCurrency(reservaAnalise.mediaDespesas)}</p>
+            </div>
+            <div className="border-l border-border/40 pl-4">
+              <p className="text-[9px] uppercase font-bold text-muted-foreground tracking-tighter">Falta para Meta</p>
+              <p className="font-bold text-primary mt-0.5">{formatCurrency(reservaAnalise.valorRestante)}</p>
+            </div>
+          </div>
+
+          {reservaAnalise.outdatedCount > 0 && (
+            <div className="mt-4 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-500 font-medium">
+              ⚠️ {reservaAnalise.outdatedCount} ativo(s) sem atualização há mais de 30 dias.
+            </div>
+          )}
         </Card>
       </div>
 
