@@ -426,6 +426,32 @@ const Today = () => {
         </div>
       </div>
 
+      {/* Net Worth Card (Etapa 2.4) */}
+      <div className="mb-8 animate-slide-up">
+        <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground mb-3 px-1">Patrimônio Líquido</p>
+        <Card className="p-6 border border-border/50 bg-card shadow-lg relative overflow-hidden">
+          <div className="flex justify-between items-start mb-4">
+            <div>
+              <p className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider">Patrimônio Total</p>
+              <h3 className="text-2xl font-bold text-primary mt-1">{formatCurrency(patrimonio.patrimonioLiquido)}</h3>
+            </div>
+            <div className="w-10 h-10 rounded-2xl bg-primary/10 flex items-center justify-center text-primary">
+              <TrendingUp className="w-5 h-5" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-4 pt-4 border-t border-border/40">
+            <div>
+              <p className="text-[9px] uppercase font-bold text-muted-foreground tracking-tighter">Ativos (Investimentos)</p>
+              <p className="text-sm font-bold text-foreground mt-1">{formatCurrency(patrimonio.totalAtivos)}</p>
+            </div>
+            <div className="border-l border-border/40 pl-4">
+              <p className="text-[9px] uppercase font-bold text-muted-foreground tracking-tighter">Passivos (Dívidas)</p>
+              <p className="text-sm font-bold text-destructive mt-1">{formatCurrency(patrimonio.totalPassivos)}</p>
+            </div>
+          </div>
+        </Card>
+      </div>
+
       {/* IA Consultant Quick Access */}
       <div className="mb-8">
         <Card
