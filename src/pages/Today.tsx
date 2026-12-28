@@ -10,7 +10,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { useNavigate } from "react-router-dom";
 import { ensureMonthlyInstances } from "@/lib/account-utils";
-import { calcularTotaisFinanceiros, resolverContasDoMes } from "@/lib/finance-utils";
+import { calcularTotaisFinanceiros, resolverContasDoMes, calcularPatrimonioLiquido } from "@/lib/finance-utils";
 import type { Tables } from "@/integrations/supabase/types";
 import { notifyEvent } from "@/lib/notify";
 import { useDebts } from "@/hooks/use-finance-data";
@@ -81,6 +81,7 @@ const Today = () => {
   const { data: debts = [] } = useDebts();
   const [goals, setGoals] = useState<any[]>([]);
   const [expensesData, setExpensesData] = useState<any[]>([]);
+  const [investments, setInvestments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [salary, setSalary] = useState(0);
   const [salaryId, setSalaryId] = useState<string | null>(null);
@@ -131,6 +132,13 @@ const Today = () => {
     };
   }, [accounts, goals]);
 
+  const patrimonio = useMemo(() => {
+    return calcularPatrimonioLiquido({
+      investimentos: investments.map(i => ({ amount: Number(i.amount), current_amount: i.current_amount ? Number(i.current_amount) : undefined })),
+      dividas: debts.map((d: any) => ({ valor_restante: Number(d.valor_restante || 0) }))
+    });
+  }, [investments, debts]);
+
   const fetchData = useCallback(async () => {
     if (!user?.id) {
       setLoading(false);
@@ -145,7 +153,7 @@ const Today = () => {
         hasGenerated.current = true;
       }
 
-      const [resProf, resInst, resTemp, resSal, resSalaryHistory, resExtra, resGoals, resExp] = await Promise.all([
+      const [resProf, resInst, resTemp, resSal, resSalaryHistory, resExtra, resGoals, resExp, resInv] = await Promise.all([
         supabase.from("profiles").select("*").eq("id", user.id).single(),
         supabase.from("accounts").select("*").eq("user_id", user.id).eq("is_template", false).eq("month_year", currentMonthYear),
         supabase.from("accounts").select("*").eq("user_id", user.id).eq("is_template", true),
@@ -154,6 +162,7 @@ const Today = () => {
         supabase.from("extra_income").select("*").eq("user_id", user.id).eq("month_year", currentMonthYear),
         supabase.from("goals" as any).select("*").eq("user_id", user.id),
         supabase.from("expenses").select("*").eq("user_id", user.id).gte("date", `${currentMonthYear}-01`).lte("date", lastDayOfMonth(currentMonthYear)),
+        supabase.from("investments").select("*").eq("user_id", user.id),
       ]);
 
       if (resProf.data) setProfile(resProf.data as Profile);
@@ -175,7 +184,8 @@ const Today = () => {
       setExtraIncomes(resExtra.data || []);
       setGoals(resGoals.data || []);
       setExpensesData(resExp.data || []);
-      
+      setInvestments(resInv.data || []);
+
       if (resSal.data) {
         const s = resSal.data as any;
         setSalary(Number(s.amount));
