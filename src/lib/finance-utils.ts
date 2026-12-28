@@ -106,23 +106,28 @@ export function calcularPatrimonioLiquido({
   investimentos = [],
   dividas = []
 }: PatrimonioInput) {
-  const totalBensAtivos = ativosBens.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const parseNum = (v: any) => {
+    const n = Number(v);
+    return isNaN(n) ? 0 : n;
+  };
+
+  const totalBensAtivos = ativosBens.reduce((sum, item) => sum + Math.max(0, parseNum(item?.amount)), 0);
 
   const totalInvestimentos = investimentos.reduce((sum, inv) => {
-    const val = inv.current_amount !== undefined && inv.current_amount !== null
+    const rawVal = inv?.current_amount !== undefined && inv?.current_amount !== null
       ? inv.current_amount
-      : inv.amount;
-    return sum + Number(val || 0);
+      : inv?.amount;
+    return sum + Math.max(0, parseNum(rawVal));
   }, 0);
 
-  const totalAtivos = totalBensAtivos + totalInvestimentos;
-  const totalPassivos = dividas.reduce((sum, d) => sum + Number(d.valor_restante || d.amount || 0), 0);
-  const patrimonioLiquido = totalAtivos - totalPassivos;
+  const totalAtivos = Math.round((totalBensAtivos + totalInvestimentos) * 100) / 100;
+  const totalPassivos = Math.round(dividas.reduce((sum, d) => sum + Math.max(0, parseNum(d?.valor_restante ?? d?.amount)), 0) * 100) / 100;
+  const patrimonioLiquido = Math.round((totalAtivos - totalPassivos) * 100) / 100;
 
   return {
     totalAtivos,
-    totalBensAtivos,
-    totalInvestimentos,
+    totalBensAtivos: Math.round(totalBensAtivos * 100) / 100,
+    totalInvestimentos: Math.round(totalInvestimentos * 100) / 100,
     totalPassivos,
     patrimonioLiquido
   };
