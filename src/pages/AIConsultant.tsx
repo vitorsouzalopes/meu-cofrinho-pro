@@ -72,129 +72,35 @@ const AIConsultant = () => {
   }, [messages]);
 
   const handleSend = async () => {
-    if (!input.trim() || !financeData) return;
+    if (!input.trim() || !user) return;
 
     const userMsg = input.trim();
     setMessages(prev => [...prev, { role: "user", content: userMsg }]);
     setInput("");
     setLoading(true);
 
-    // Simulação de IA contextual
-    setTimeout(() => {
-      let response: Message;
-      const userMsgLower = userMsg.toLowerCase();
-      const amountMatch = userMsg.match(/R\$\s?(\d+([.,]\d+)?)|(\d+([.,]\d+)?)/);
-      const purchaseAmount = amountMatch ? parseFloat(amountMatch[0].replace("R$", "").replace(",", ".")) : null;
+    try {
+      const { data, error } = await supabase.functions.invoke("ai-advisor", {
+        body: { message: userMsg }
+      });
 
-      // 1. ANÁLISE DE COMPRA ("Posso comprar...?")
-      if (userMsgLower.includes("posso comprar") && purchaseAmount) {
-        const remaining = financeData.disponivel;
-        const afterPurchase = remaining - purchaseAmount;
-        const impactPercentage = (purchaseAmount / (remaining || 1)) * 100;
+      if (error) throw error;
 
-        let recommendation = "";
-        if (afterPurchase >= 0) {
-          const percentageRemaining = (afterPurchase / financeData.renda) * 100;
-          if (percentageRemaining > 15) {
-            recommendation = "A compra está dentro do seu orçamento de segurança. ✅";
-            response = {
-              role: "bot",
-              content: `Sim! Você pode comprar.
-
-📊 **Resumo da Análise:**
-• **Compra:** ${formatCurrency(purchaseAmount)}
-• **Impacto:** -${impactPercentage.toFixed(0)}% do seu dinheiro livre
-• **Saldo após compra:** ${formatCurrency(afterPurchase)}
-• **Recomendação:** ${recommendation}`,
-              type: "success"
-            };
-          } else {
-            recommendation = "Comprar agora reduzirá sua margem de segurança significativamente. Considere esperar o próximo mês. ⚠️";
-            response = {
-              role: "bot",
-              content: `Pode comprar, mas com cautela.
-
-📊 **Resumo da Análise:**
-• **Compra:** ${formatCurrency(purchaseAmount)}
-• **Impacto:** -${impactPercentage.toFixed(0)}% do seu dinheiro livre
-• **Saldo após compra:** ${formatCurrency(afterPurchase)}
-• **Recomendação:** ${recommendation}`,
-              type: "warning"
-            };
-          }
-        } else {
-          recommendation = `Essa compra excede seu saldo livre. Economizar ${formatCurrency(purchaseAmount - remaining)} extras permitiria a compra sem dívidas. ❌`;
-          response = {
-            role: "bot",
-            content: `Não recomendado no momento.
-
-📊 **Resumo da Análise:**
-• **Compra:** ${formatCurrency(purchaseAmount)}
-• **Impacto:** -${impactPercentage.toFixed(0)}% (Excede o disponível)
-• **Saldo restante:** ${formatCurrency(remaining)}
-• **Recomendação:** ${recommendation}`,
-            type: "error"
-          };
-        }
+      if (data?.reply) {
+        setMessages(prev => [...prev, { role: "bot", content: data.reply, type: "success" }]);
+      } else {
+        throw new Error("Resposta vazia da IA");
       }
-      // 2. RESUMO FINANCEIRO ("Resumo", "Como estou?")
-      else if (userMsgLower.includes("resumo") || userMsgLower.includes("status") || userMsgLower.includes("saude") || userMsgLower.includes("saúde")) {
-        const usageRatio = (financeData.gastos + financeData.totalMetas) / financeData.renda;
-        const healthMsg = usageRatio < 0.7 ? "sua saúde financeira está excelente! Você está gastando menos de 70% do que ganha." :
-                       usageRatio < 0.9 ? "você está em uma zona de atenção. Seus custos fixos e metas consomem grande parte da sua renda." :
-                       "você está em uma zona crítica. Quase toda sua renda está comprometida.";
-
-        response = {
-          role: "bot",
-          content: `Vitor, ${healthMsg}
-
-📈 **Seus Números:**
-• **Renda Total:** ${formatCurrency(financeData.renda)}
-• **Gastos (Contas/Dívidas):** ${formatCurrency(financeData.gastos)}
-• **Economia para Metas:** ${formatCurrency(financeData.totalMetas)}
-• **Dinheiro Livre hoje:** ${formatCurrency(financeData.disponivel)}`,
-          type: usageRatio < 0.7 ? "success" : usageRatio < 0.9 ? "warning" : "error"
-        };
-      }
-      // 3. DICAS ("Dicas", "Ajuda", "Como poupar")
-      else if (userMsgLower.includes("dica") || userMsgLower.includes("ajuda") || userMsgLower.includes("poupar")) {
-        response = {
-          role: "bot",
-          content: `Aqui estão algumas dicas baseadas no seu perfil:
-
-1. 🎯 **Foque nas Metas**: Você reservou ${formatCurrency(financeData.totalMetas)} este mês. Tente não mexer nesse valor.
-2. 💸 **Pequenos Gastos**: Seu dinheiro livre é de ${formatCurrency(financeData.disponivel)}. Tente dividir esse valor por 4 para saber quanto pode gastar por semana.
-3. ⚠️ **Atenção**: Se surgir um imprevisto, veja qual conta ou meta pode ser adiada sem gerar juros altos.`,
-          type: "neutral"
-        };
-      }
-      // 4. PADRÃO (Para perguntas fora do escopo financeiro)
-      else {
-        const keywords = ["quanto", "como", "posso", "dica", "ajuda", "resumo", "status", "saúde", "financeira", "dinheiro", "meta", "conta", "dívida", "pagar"];
-        const hasKeyword = keywords.some(k => userMsgLower.includes(k));
-
-        if (hasKeyword) {
-          response = {
-            role: "bot",
-            content: `Ainda estou aprendendo sobre esse assunto específico. No momento, consigo te ajudar com:
-
-1. 🛍️ **Análise de Compra**: Pergunte "Posso comprar um [item] de R$ [valor]?"
-2. 📊 **Resumo Financeiro**: Peça um "resumo" da sua saúde mensal.
-3. 💡 **Dicas**: Peça "dicas para economizar".`,
-            type: "neutral"
-          };
-        } else {
-          response = {
-            role: "bot",
-            content: "Olá! Como sou seu Consultor Financeiro, prefiro focar em assuntos relacionados ao seu dinheiro, contas e metas. Como posso ajudar com suas finanças hoje?",
-            type: "neutral"
-          };
-        }
-      }
-
-      setMessages(prev => [...prev, response]);
+    } catch (e: any) {
+      console.error("[AIConsultant] AI error:", e);
+      setMessages(prev => [...prev, {
+        role: "bot",
+        content: "Olá! No momento estou operando em modo de segurança. Suas finanças estão sendo monitoradas e seu saldo livre está disponível no Dashboard.",
+        type: "neutral"
+      }]);
+    } finally {
       setLoading(false);
-    }, 1000);
+    }
   };
 
   if (premiumLoading) {
