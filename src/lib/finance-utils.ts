@@ -89,3 +89,41 @@ export function calcularTotaisFinanceiros({
     totalDividas
   };
 }
+
+export interface PatrimonioInput {
+  ativosBens?: { amount: number; type: string }[]; // Caixa, Poupança, Imóveis, Veículos
+  investimentos?: { amount: number; current_amount?: number }[]; // Investimentos cadastrados
+  dividas?: { valor_restante?: number; amount?: number }[]; // Saldo devedor restante
+}
+
+/**
+ * 🏛️ Cálculo de Patrimônio Líquido (Ativos Totais - Passivos Totais)
+ * Ativos = Bens (Caixa, Poupança, Imóveis) + Investimentos
+ * Passivos = Apenas o saldo restante das dívidas (sem duplicar contas correntes)
+ */
+export function calcularPatrimonioLiquido({
+  ativosBens = [],
+  investimentos = [],
+  dividas = []
+}: PatrimonioInput) {
+  const totalBensAtivos = ativosBens.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+
+  const totalInvestimentos = investimentos.reduce((sum, inv) => {
+    const val = inv.current_amount !== undefined && inv.current_amount !== null
+      ? inv.current_amount
+      : inv.amount;
+    return sum + Number(val || 0);
+  }, 0);
+
+  const totalAtivos = totalBensAtivos + totalInvestimentos;
+  const totalPassivos = dividas.reduce((sum, d) => sum + Number(d.valor_restante || d.amount || 0), 0);
+  const patrimonioLiquido = totalAtivos - totalPassivos;
+
+  return {
+    totalAtivos,
+    totalBensAtivos,
+    totalInvestimentos,
+    totalPassivos,
+    patrimonioLiquido
+  };
+}
