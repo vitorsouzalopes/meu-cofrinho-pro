@@ -5,6 +5,22 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/**
+ * Função determinística para cálculo de planejamento (integrada na Edge Function)
+ */
+function calcularPlanejamentoDeterministico(targetAmount: number, currentAmount: number, monthly: number) {
+  const target = Math.max(0, Number(targetAmount) || 0);
+  const current = Math.max(0, Number(currentAmount) || 0);
+  const contribution = Math.max(0, Number(monthly) || 0);
+
+  if (current >= target) return { months: 0, feasible: true };
+  if (contribution <= 0) return { months: Infinity, feasible: false };
+
+  const remaining = target - current;
+  const months = Math.ceil(remaining / contribution);
+  return { months, feasible: true };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
@@ -36,7 +52,7 @@ Deno.serve(async (req) => {
     }
 
     const userId = user.id;
-    const { message, history } = await req.json();
+    const { message } = await req.json();
 
     if (!message) {
       return new Response(JSON.stringify({ error: "Message is required" }), {
@@ -45,7 +61,7 @@ Deno.serve(async (req) => {
       });
     }
 
-    // 2. Fetch user financial data using Service Role client (secure server-side)
+    // 2. Fetch user financial data securely server-side
     const adminSupabase = createClient(SUPA_URL, SERVICE_KEY);
     const today = new Date();
     const currentMonthYear = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
@@ -70,7 +86,7 @@ Deno.serve(async (req) => {
       adminSupabase.from("expenses").select("*").eq("user_id", userId).gte("date", `${currentMonthYear}-01`),
     ]);
 
-    // 3. Build Financial Snapshot context for LLM
+    // 3. Calculate Financial Snapshot and Planning Calculations
     const totalSalary = Number(salary?.amount || 0);
     const totalExtra = (extraIncomes || []).reduce((s, e) => s + Number(e.amount || 0), 0);
     const totalIncome = totalSalary + totalExtra;
@@ -80,9 +96,21 @@ Deno.serve(async (req) => {
     const totalGoals = (goals || []).reduce((s, g) => s + Number(g.monthly_amount || 0), 0);
     const disposable = totalIncome - totalAccounts - totalDebts - totalGoals;
 
-    const totalInvestments = (investments || []).reduce((s, i) => s + Number(i.current_amount || i.amount || 0), 0);
-    const totalDebtsRemaining = (debts || []).reduce((s, d) => s + Number(d.valor_restante || 0), 0);
-    const netWorth = totalInvestments - totalDebtsRemaining;
+    // Detect if user asked for a specific financial plan / goal calculation
+    const amountMatch = message.match(/R\$\s?(\d+([.,]\d+)?)|(\d+([.,]\d+)?)/);
+    const targetAmount = amountMatch ? parseFloat(amountMatch[0].replace("R$", "").replace(/\./g, "").replace(",", ".")) : null;
+
+    let planningMathResult = null;
+    if (targetAmount && (message.toLowerCase().includes("juntar") || message.toLowerCase().includes("comprar") || message.toLowerCase().includes("meta") || message.toLowerCase().includes("planejar"))) {
+      const suggestedMonthly = Math.max(100, Math.round(disposable * 0.5));
+      const plan = calcularPlanejamentoDeterministico(targetAmount, 0, suggestedMonthly);
+      planningMathResult = {
+        targetAmount,
+        suggestedMonthlyContribution: suggestedMonthly,
+        estimatedMonths: plan.months,
+        isFeasible: suggestedMonthly <= disposable && disposable > 0
+      };
+    }
 
     const financialContext = {
       userName: profile?.display_name || "Usuário",
@@ -90,47 +118,40 @@ Deno.serve(async (req) => {
       income: { salary: totalSalary, extra: totalExtra, total: totalIncome },
       expenses: { essentialAccounts: totalAccounts, debtInstallments: totalDebts, savingsGoals: totalGoals },
       disposableIncome: disposable,
-      patrimony: { investments: totalInvestments, remainingDebt: totalDebtsRemaining, netWorth },
-      activeGoalsCount: (goals || []).length,
-      activeDebtsCount: (debts || []).length
+      planningMathResult
     };
 
-    // 4. Call LLM (Gemini 1.5 Flash) if key is configured, else fallback to intelligent deterministic advice
+    // 4. Call LLM (Gemini 1.5 Flash) with deterministic financial context
     let aiReply = "";
 
     if (GEMINI_API_KEY) {
-      const systemPrompt = `Você é o Consultor Financeiro IA do Cofrinho Pro, uma fintech de planejamento financeiro pessoal de alto padrão.
-Analise a seguinte situação financeira real do usuário em JSON:
+      const systemPrompt = `Você é o Consultor Financeiro IA do Cofrinho Pro, especialista em planejamento financeiro personalizado.
+Contexto financeiro do usuário em JSON:
 ${JSON.stringify(financialContext, null, 2)}
 
-Responda à pergunta do usuário de forma profissional, objetiva, empática e estruturada em português. Forneça análises numéricas quando pertinente. Nunca invente dados que não estejam no contexto. Se faltarem dados, reconheça com transparência.`;
+Responda à pergunta do usuário de forma profissional, estruturada em português. Se houver 'planningMathResult', apresente os cenários calculados de forma clara (aporte sugerido e prazo), explicando a viabilidade com base no dinheiro livre. Nunca invente dados numéricos além dos fornecidos.`;
 
       const geminiRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${GEMINI_API_KEY}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [
-            { role: "user", parts: [{ text: `${systemPrompt}\n\nPergunta do usuário: ${message}` }] }
+            { role: "user", parts: [{ text: `${systemPrompt}\n\nSolicitação do usuário: ${message}` }] }
           ]
         })
       });
 
       const geminiJson = await geminiRes.json();
-      aiReply = geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || "Desculpe, não consegui processar sua análise no momento.";
+      aiReply = geminiJson?.candidates?.[0]?.content?.parts?.[0]?.text || "Desculpe, não consegui processar seu plano no momento.";
     } else {
-      // Fallback deterministic intelligent response
-      const isPurchase = message.toLowerCase().includes("comprar") || message.toLowerCase().includes("posso");
-      if (isPurchase) {
-        aiReply = `Análise baseada no seu orçamento de ${currentMonthYear}:
-• **Renda Total:** R$ ${totalIncome.toFixed(2)}
-• **Dinheiro Livre Atual:** R$ ${disponivel.toFixed(2)}
-• **Parecer:** ${disponivel > 0 ? "Você possui margem livre, mas avalie se a compra impacta suas metas de longo prazo." : "Seu orçamento está comprometido no momento. Evite novas despesas."}`;
+      if (planningMathResult) {
+        aiReply = `Plano de Planejamento Financeiro Calculado:
+• **Objetivo:** R$ ${planningMathResult.targetAmount.toFixed(2)}
+• **Aporte Sugerido:** R$ ${planningMathResult.suggestedMonthlyContribution.toFixed(2)}/mês
+• **Prazo Estimado:** ${planningMathResult.estimatedMonths} meses
+• **Viabilidade:** ${planningMathResult.isFeasible ? "Viável dentro da sua capacidade de economia." : "Requer ajuste orçamentário."}`;
       } else {
-        aiReply = `Olá ${financialContext.userName}! Analisando suas finanças para ${currentMonthYear}:
-• **Patrimônio Líquido:** R$ ${netWorth.toFixed(2)}
-• **Dinheiro Livre:** R$ ${disponivel.toFixed(2)}
-• **Metas Ativas:** ${financialContext.activeGoalsCount}
-Como posso te ajudar a otimizar seus investimentos ou planejar suas economias hoje?`;
+        aiReply = `Olá ${financialContext.userName}! Seu dinheiro livre atual é R$ ${disposable.toFixed(2)}. Como posso te ajudar a planejar suas metas hoje?`;
       }
     }
 
